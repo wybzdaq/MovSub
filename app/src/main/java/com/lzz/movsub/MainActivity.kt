@@ -1,0 +1,125 @@
+package com.lzz.movsub
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import com.lzz.movsub.overlay.FloatingSubtitleService
+
+class MainActivity : AppCompatActivity() {
+    private lateinit var statusView: TextView
+
+    private val mediaProjectionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            FloatingSubtitleService.start(
+                context = this,
+                resultCode = result.resultCode,
+                data = result.data!!
+            )
+            statusView.text = "已启动悬浮字幕面板"
+        } else {
+            statusView.text = "未获得系统音频采集授权"
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(createContentView())
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateStatus()
+    }
+
+    private fun createContentView(): LinearLayout {
+        statusView = TextView(this).apply {
+            textSize = 16f
+            text = "准备启动 MovSub Helper"
+        }
+
+        val overlayButton = Button(this).apply {
+            text = "开启悬浮窗权限"
+            setOnClickListener { openOverlaySettings() }
+        }
+
+        val notificationButton = Button(this).apply {
+            text = "申请通知和麦克风权限"
+            setOnClickListener { requestRuntimePermissions() }
+        }
+
+        val startButton = Button(this).apply {
+            text = "启动字幕悬浮窗"
+            setOnClickListener { startSubtitleOverlay() }
+        }
+
+        val stopButton = Button(this).apply {
+            text = "关闭字幕悬浮窗"
+            setOnClickListener {
+                FloatingSubtitleService.stop(this@MainActivity)
+                statusView.text = "已关闭悬浮字幕面板"
+            }
+        }
+
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 72, 48, 48)
+            addView(statusView)
+            addView(overlayButton)
+            addView(notificationButton)
+            addView(startButton)
+            addView(stopButton)
+        }
+    }
+
+    private fun updateStatus() {
+        statusView.text = if (Settings.canDrawOverlays(this)) {
+            "悬浮窗权限已开启，可启动字幕面板"
+        } else {
+            "请先开启悬浮窗权限"
+        }
+    }
+
+    private fun openOverlaySettings() {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName")
+        )
+        startActivity(intent)
+    }
+
+    private fun requestRuntimePermissions() {
+        val permissions = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            add(Manifest.permission.POST_NOTIFICATIONS)
+        }.filter {
+            ContextCompat.checkSelfPermission(this, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        }.toTypedArray()
+
+        if (permissions.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, permissions, 1001)
+        }
+    }
+
+    private fun startSubtitleOverlay() {
+        if (!Settings.canDrawOverlays(this)) {
+            openOverlaySettings()
+            return
+        }
+
+        val projectionManager = getSystemService(MediaProjectionManager::class.java)
+        mediaProjectionLauncher.launch(projectionManager.createScreenCaptureIntent())
+    }
+}
