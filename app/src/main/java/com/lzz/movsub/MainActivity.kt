@@ -14,10 +14,29 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.lzz.movsub.model.ModelManager
+import com.lzz.movsub.model.ModelStatus
 import com.lzz.movsub.overlay.FloatingSubtitleService
 
 class MainActivity : AppCompatActivity() {
     private lateinit var statusView: TextView
+    private lateinit var modelStatusView: TextView
+    private val modelManager by lazy { ModelManager(this) }
+
+    private val modelPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                modelManager.importModel(uri)
+            }.onSuccess {
+                updateStatus()
+            }.onFailure {
+                modelStatusView.text = "模型导入失败：${it.message ?: "unknown"}"
+            }
+        }
+    }
 
     private val mediaProjectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -50,6 +69,16 @@ class MainActivity : AppCompatActivity() {
             text = "准备启动 MovSub Helper"
         }
 
+        modelStatusView = TextView(this).apply {
+            textSize = 14f
+            text = "模型状态检查中"
+        }
+
+        val importModelButton = Button(this).apply {
+            text = "导入 whisper 模型"
+            setOnClickListener { pickModelFile() }
+        }
+
         val overlayButton = Button(this).apply {
             text = "开启悬浮窗权限"
             setOnClickListener { openOverlaySettings() }
@@ -77,6 +106,8 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 72, 48, 48)
             addView(statusView)
+            addView(modelStatusView)
+            addView(importModelButton)
             addView(overlayButton)
             addView(notificationButton)
             addView(startButton)
@@ -90,6 +121,15 @@ class MainActivity : AppCompatActivity() {
         } else {
             "请先开启悬浮窗权限"
         }
+
+        modelStatusView.text = when (val status = modelManager.getModelStatus()) {
+            is ModelStatus.Ready -> "模型已就绪：${status.path}\n大小：${status.sizeBytes / 1024 / 1024} MB"
+            is ModelStatus.Missing -> "模型未导入，目标路径：${status.expectedPath}"
+        }
+    }
+
+    private fun pickModelFile() {
+        modelPickerLauncher.launch(arrayOf("application/octet-stream", "*/*"))
     }
 
     private fun openOverlaySettings() {

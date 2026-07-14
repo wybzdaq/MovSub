@@ -7,9 +7,12 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
+import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
@@ -20,6 +23,16 @@ import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.lzz.movsub.R
+import com.lzz.movsub.audio.AudioCaptureSource
+import com.lzz.movsub.audio.ChunkerResult
+import com.lzz.movsub.audio.MicCaptureSource
+import com.lzz.movsub.audio.PlaybackCaptureSource
+import com.lzz.movsub.audio.SpeechChunk
+import com.lzz.movsub.audio.SpeechChunker
+import com.lzz.movsub.model.ModelManager
+import com.lzz.movsub.model.ModelStatus
+import com.lzz.movsub.speech.WhisperEngine
+import com.lzz.movsub.translate.MlKitTranslationEngine
 
 class FloatingSubtitleService : Service() {
     private lateinit var windowManager: WindowManager
@@ -30,6 +43,16 @@ class FloatingSubtitleService : Service() {
     private var lastWindowX = 0
     private var lastWindowY = 0
     private var isPaused = false
+    private var mediaProjection: MediaProjection? = null
+    private var captureSource: AudioCaptureSource? = null
+    private var originalSubtitleText: TextView? = null
+    private var translatedSubtitleText: TextView? = null
+    private var statusText: TextView? = null
+    private val chunker = SpeechChunker()
+    private val whisperEngine = WhisperEngine()
+    private val translationEngine = MlKitTranslationEngine()
+    private val modelManager by lazy { ModelManager(this) }
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate() {
         super.onCreate()
@@ -54,8 +77,10 @@ class FloatingSubtitleService : Service() {
         if (resultCode != 0 && data != null) {
             startForeground(NOTIFICATION_ID, createNotification())
             val projectionManager = getSystemService(MediaProjectionManager::class.java)
-            projectionManager.getMediaProjection(resultCode, data)
+            mediaProjection = projectionManager.getMediaProjection(resultCode, data)
             showOverlay()
+            loadDefaultWhisperModel()
+            startPlaybackCapture()
         } else {
             stopSelf()
         }
@@ -64,8 +89,15 @@ class FloatingSubtitleService : Service() {
     }
 
     override fun onDestroy() {
+        stopCapture()
+        whisperEngine.releaseModel()
+        mediaProjection?.stop()
+        mediaProjection = null
         overlayView?.let { windowManager.removeView(it) }
         overlayView = null
+        originalSubtitleText = null
+        translatedSubtitleText = null
+        statusText = null
         super.onDestroy()
     }
 
@@ -79,11 +111,19 @@ class FloatingSubtitleService : Service() {
             textSize = 15f
             setTextColor(0xFFFFFFFF.toInt())
         }
+        originalSubtitleText = originalText
 
         val translatedText = TextView(this).apply {
             text = "中文字幕将在这里显示。"
             textSize = 17f
             setTextColor(0xFFFFFFFF.toInt())
+        }
+        translatedSubtitleText = translatedText
+
+        statusText = TextView(this).apply {
+            text = "音频：准备采集"
+            textSize = 13f
+            setTextColor(0xFFBDBDBD.toInt())
         }
 
         val pauseButton = Button(this).apply {
@@ -99,6 +139,16 @@ class FloatingSubtitleService : Service() {
         val closeButton = Button(this).apply {
             text = "关闭"
             setOnClickListener { stopSelf() }
+        }
+
+        val micButton = Button(this).apply {
+            text = "麦克风"
+            setOnClickListener { startMicCapture() }
+        }
+
+        val playbackButton = Button(this).apply {
+            text = "内录"
+            setOnClickListener { startPlaybackCapture() }
         }
 
         val opacityBar = SeekBar(this).apply {
@@ -117,6 +167,8 @@ class FloatingSubtitleService : Service() {
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(pauseButton)
+            addView(playbackButton)
+            addView(micButton)
             addView(closeButton)
         }
 
@@ -127,6 +179,7 @@ class FloatingSubtitleService : Service() {
             alpha = 0.7f
             addView(originalText)
             addView(translatedText)
+            addView(statusText)
             addView(opacityBar)
             addView(controls)
             setOnTouchListener { _, event -> handleDrag(event) }
@@ -165,6 +218,102 @@ class FloatingSubtitleService : Service() {
             }
         }
         return false
+    }
+
+    private fun loadDefaultWhisperModel() {
+        when (val status = modelManager.getModelStatus()) {
+            is ModelStatus.Ready -> {
+                val loaded = whisperEngine.loadModel(modelManager.defaultModelFile)
+                if (loaded) {
+                    updateAudioStatus("识别模型已加载：${modelManager.defaultModelFile.name}")
+                } else {
+                    updateOriginalSubtitle("模型加载失败：${status.path}")
+                    updateAudioStatus("识别模型加载失败")
+                }
+            }
+            is ModelStatus.Missing -> {
+                updateOriginalSubtitle("请先在主界面导入 whisper 模型：${status.expectedPath}")
+                updateAudioStatus("识别模型未加载")
+            }
+        }
+    }
+
+    private fun startPlaybackCapture() {
+        val projection = mediaProjection ?: run {
+            updateAudioStatus("音频：没有系统内录授权")
+            return
+        }
+        startCapture(PlaybackCaptureSource(projection))
+    }
+
+    private fun startMicCapture() {
+        startCapture(MicCaptureSource())
+    }
+
+    private fun startCapture(source: AudioCaptureSource) {
+        stopCapture()
+        captureSource = source
+        updateAudioStatus("音频：${source.name} 启动中")
+        runCatching {
+            source.start { frame ->
+                if (isPaused) return@start
+                when (val result = chunker.accept(frame, source.name)) {
+                    is ChunkerResult.Buffering -> {
+                        val progress = result.bufferedSamples * 100 / result.targetSamples
+                        updateAudioStatus("音频：${source.name} ${"%.1f".format(result.dbfs)} dBFS 缓冲 $progress%")
+                    }
+                    is ChunkerResult.Ready -> {
+                        updateAudioStatus(
+                            "音频：${source.name} 已生成 ${result.chunk.durationMillis}ms 语音片段，识别中"
+                        )
+                        transcribeChunk(result.chunk)
+                    }
+                    is ChunkerResult.Silence -> {
+                        updateAudioStatus("音频：${source.name} 静音片段 ${"%.1f".format(result.averageDbfs)} dBFS")
+                    }
+                }
+            }
+        }.onFailure {
+            updateAudioStatus("音频：${source.name} 启动失败，已尝试麦克风")
+            if (source !is MicCaptureSource) startMicCapture()
+        }
+    }
+
+    private fun stopCapture() {
+        captureSource?.stop()
+        captureSource = null
+        chunker.reset()
+    }
+
+    private fun transcribeChunk(chunk: SpeechChunk) {
+        Thread({
+            runCatching {
+                whisperEngine.transcribe(chunk)
+            }.onSuccess { result ->
+                updateOriginalSubtitle(result.text)
+                val translation = translationEngine.translate(
+                    text = result.text,
+                    sourceLanguage = result.language,
+                    targetLanguage = "zh"
+                )
+                updateTranslatedSubtitle(translation.translatedText)
+                updateAudioStatus("识别/翻译：${result.sourceName} ${result.durationMillis}ms ${translation.engineName}")
+            }.onFailure {
+                updateAudioStatus("识别失败：${it.message ?: "unknown"}")
+            }
+        }, "WhisperTranscribe").start()
+    }
+
+    private fun updateOriginalSubtitle(text: String) {
+        mainHandler.post { originalSubtitleText?.text = text }
+    }
+
+    private fun updateTranslatedSubtitle(text: String) {
+        mainHandler.post { translatedSubtitleText?.text = text }
+    }
+
+    private fun updateAudioStatus(text: String) {
+        mainHandler.post { statusText?.text = text }
     }
 
     private fun createNotificationChannel() {
