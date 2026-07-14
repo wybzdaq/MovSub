@@ -43,6 +43,10 @@ android {
             path = file("src/main/cpp/CMakeLists.txt")
         }
     }
+
+    androidResources {
+        noCompress += "bin"
+    }
 }
 
 dependencies {

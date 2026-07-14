@@ -12,6 +12,7 @@ class ModelManager(private val context: Context) {
         get() = File(modelsDir, DEFAULT_MODEL_NAME)
 
     fun getModelStatus(): ModelStatus {
+        installBundledDefaultModelIfNeeded()
         val file = defaultModelFile
         return if (file.exists() && file.length() > 0L) {
             ModelStatus.Ready(file.absolutePath, file.length())
@@ -29,6 +30,31 @@ class ModelManager(private val context: Context) {
             }
         }
         return getModelStatus()
+    }
+
+    fun installBundledDefaultModelIfNeeded(): Boolean {
+        if (defaultModelFile.exists() && defaultModelFile.length() > 0L) return false
+        return copyAssetModel(DEFAULT_MODEL_NAME, defaultModelFile)
+    }
+
+    fun getBundledModelNames(): List<String> {
+        return context.assets.list("")
+            ?.filter { it.startsWith("ggml-") && it.endsWith(".bin") }
+            ?.sorted()
+            .orEmpty()
+    }
+
+    private fun copyAssetModel(assetName: String, targetFile: File): Boolean {
+        val assetExists = getBundledModelNames().contains(assetName)
+        if (!assetExists) return false
+
+        targetFile.parentFile?.mkdirs()
+        context.assets.open(assetName).use { input ->
+            targetFile.outputStream().use { output ->
+                input.copyTo(output)
+            }
+        }
+        return targetFile.exists() && targetFile.length() > 0L
     }
 
     companion object {

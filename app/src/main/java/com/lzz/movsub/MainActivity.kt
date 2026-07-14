@@ -74,6 +74,11 @@ class MainActivity : AppCompatActivity() {
             text = "模型状态检查中"
         }
 
+        val modelHintView = TextView(this).apply {
+            textSize = 13f
+            text = "已内置 whisper.cpp 多语言模型：ggml-tiny.bin / ggml-base.bin。首次启动会自动安装 ggml-tiny.bin；如需替换模型，可点击导入 whisper 模型。"
+        }
+
         val importModelButton = Button(this).apply {
             text = "导入 whisper 模型"
             setOnClickListener { pickModelFile() }
@@ -107,6 +112,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(48, 72, 48, 48)
             addView(statusView)
             addView(modelStatusView)
+            addView(modelHintView)
             addView(importModelButton)
             addView(overlayButton)
             addView(notificationButton)
