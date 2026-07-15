@@ -6,7 +6,9 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -15,6 +17,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -30,7 +33,6 @@ import com.lzz.movsub.audio.PlaybackCaptureSource
 import com.lzz.movsub.audio.SpeechChunk
 import com.lzz.movsub.audio.SpeechChunker
 import com.lzz.movsub.model.ModelManager
-import com.lzz.movsub.model.ModelStatus
 import com.lzz.movsub.speech.WhisperEngine
 import com.lzz.movsub.translate.MlKitTranslationEngine
 
@@ -42,12 +44,18 @@ class FloatingSubtitleService : Service() {
     private var lastTouchY = 0f
     private var lastWindowX = 0
     private var lastWindowY = 0
+    private var resizeStartX = 0f
+    private var resizeStartY = 0f
+    private var resizeStartScale = 1f
+    private var overlayScale = 1f
+    private var baseAlpha = 0.78f
     private var isPaused = false
     private var mediaProjection: MediaProjection? = null
     private var captureSource: AudioCaptureSource? = null
     private var originalSubtitleText: TextView? = null
     private var translatedSubtitleText: TextView? = null
     private var statusText: TextView? = null
+    private var sourceBadgeText: TextView? = null
     private val chunker = SpeechChunker()
     private val whisperEngine = WhisperEngine()
     private val translationEngine = MlKitTranslationEngine()
@@ -98,6 +106,7 @@ class FloatingSubtitleService : Service() {
         originalSubtitleText = null
         translatedSubtitleText = null
         statusText = null
+        sourceBadgeText = null
         super.onDestroy()
     }
 
@@ -106,98 +115,229 @@ class FloatingSubtitleService : Service() {
     private fun showOverlay() {
         if (overlayView != null) return
 
+        val dragHandle = View(this).apply {
+            background = roundedDrawable(0x33FFFFFF, dp(8).toFloat())
+            setOnTouchListener { _, event -> handleDrag(event) }
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(8)
+            }
+        }
+
+        statusText = pillText("● 识别中", 0xFF4CAF82.toInt(), 0x264CAF82)
+        sourceBadgeText = pillText("内录", 0xFFF4A68A.toInt(), 0x26E8734A)
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setOnTouchListener { _, event -> handleDrag(event) }
+            addView(statusText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(sourceBadgeText)
+        }
+
         val originalText = TextView(this).apply {
-            text = "Original subtitle will appear here."
-            textSize = 15f
-            setTextColor(0xFFFFFFFF.toInt())
+            text = "Listening..."
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(0x99FFFFFF.toInt())
         }
         originalSubtitleText = originalText
 
         val translatedText = TextView(this).apply {
-            text = "中文字幕将在这里显示。"
-            textSize = 17f
-            setTextColor(0xFFFFFFFF.toInt())
+            text = "正在识别语音内容，字幕将实时显示在这里..."
+            textSize = 21f
+            gravity = Gravity.CENTER
+            setLineSpacing(0f, 1.12f)
+            setTextColor(Color.WHITE)
+            setShadowLayer(8f, 0f, 1f, 0xAA000000.toInt())
         }
         translatedSubtitleText = translatedText
 
-        statusText = TextView(this).apply {
-            text = "音频：准备采集"
-            textSize = 13f
-            setTextColor(0xFFBDBDBD.toInt())
+        val pauseButton = circleButton("暂停", false) {
+            isPaused = !isPaused
+            (it as Button).text = if (isPaused) "继续" else "暂停"
+            updateOriginalSubtitle(if (isPaused) "Paused" else "Listening...")
+            updateTranslatedSubtitle(if (isPaused) "已暂停" else "正在识别语音内容，字幕将实时显示在这里...")
         }
 
-        val pauseButton = Button(this).apply {
-            text = "暂停"
-            setOnClickListener {
-                isPaused = !isPaused
-                text = if (isPaused) "继续" else "暂停"
-                originalText.text = if (isPaused) "已暂停识别" else "Original subtitle will appear here."
-                translatedText.text = if (isPaused) "已暂停" else "中文字幕将在这里显示。"
-            }
-        }
-
-        val closeButton = Button(this).apply {
-            text = "关闭"
-            setOnClickListener { stopSelf() }
-        }
-
-        val micButton = Button(this).apply {
-            text = "麦克风"
-            setOnClickListener { startMicCapture() }
-        }
-
-        val playbackButton = Button(this).apply {
-            text = "内录"
-            setOnClickListener { startPlaybackCapture() }
-        }
+        val playbackButton = circleButton("内录", true) { startPlaybackCapture() }
+        val micButton = circleButton("麦克风", false) { startMicCapture() }
+        val closeButton = circleButton("关闭", false) { stopSelf() }
 
         val opacityBar = SeekBar(this).apply {
             max = 90
-            progress = 70
+            progress = 78
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    overlayView?.alpha = (progress.coerceAtLeast(20)) / 100f
+                    baseAlpha = (progress.coerceAtLeast(35)) / 100f
+                    if (fromUser) setOverlayActive(true) else overlayView?.alpha = baseAlpha
                 }
 
-                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
-                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                    setOverlayActive(true)
+                }
+
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    setOverlayActive(false)
+                }
             })
         }
 
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
             addView(pauseButton)
             addView(playbackButton)
             addView(micButton)
             addView(closeButton)
         }
 
+        val resizeHandle = TextView(this).apply {
+            text = "◢"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(0x99FFFFFF.toInt())
+            setPadding(dp(10), dp(4), dp(2), 0)
+            setOnTouchListener { _, event -> handleResize(event) }
+        }
+
         overlayView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 20, 24, 20)
-            setBackgroundColor(0xCC111111.toInt())
-            alpha = 0.7f
-            addView(originalText)
-            addView(translatedText)
-            addView(statusText)
+            setPadding(dp(16), dp(10), dp(16), dp(14))
+            background = roundedDrawable(0xD9000000.toInt(), dp(20).toFloat(), 0x14FFFFFF, dp(1))
+            alpha = 0.78f
+            addView(dragHandle)
+            addView(statusRow)
+            addView(divider())
+            addView(originalText, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(14)
+            })
+            addView(translatedText, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(6)
+                bottomMargin = dp(14)
+            })
+            addView(divider())
             addView(opacityBar)
+            addView(divider())
             addView(controls)
+            addView(resizeHandle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.END
+            })
             setOnTouchListener { _, event -> handleDrag(event) }
         }
 
         layoutParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            (resources.displayMetrics.widthPixels * 0.92f).toInt(),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = 80
-            y = 240
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            x = 0
+            y = dp(24)
         }
 
         windowManager.addView(overlayView, layoutParams)
+        applyOverlayScale(overlayScale)
+    }
+
+    private fun applyOverlayScale(scale: Float) {
+        overlayScale = scale.coerceIn(0.6f, 1.4f)
+        overlayView?.apply {
+            pivotX = width / 2f
+            pivotY = height.toFloat()
+            scaleX = overlayScale
+            scaleY = overlayScale
+        }
+    }
+
+    private fun setOverlayActive(active: Boolean) {
+        overlayView?.alpha = if (active) 0.96f else baseAlpha
+    }
+
+    private fun handleResize(event: MotionEvent): Boolean {
+        when (event.action) {
+            MotionEvent.ACTION_DOWN -> {
+                resizeStartX = event.rawX
+                resizeStartY = event.rawY
+                resizeStartScale = overlayScale
+                setOverlayActive(true)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val deltaX = event.rawX - resizeStartX
+                val deltaY = resizeStartY - event.rawY
+                val delta = (deltaX + deltaY) / dp(260).toFloat()
+                applyOverlayScale(resizeStartScale + delta)
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                setOverlayActive(false)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun roundedDrawable(
+        color: Int,
+        radius: Float,
+        strokeColor: Int? = null,
+        strokeWidth: Int = 0
+    ): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(color)
+            cornerRadius = radius
+            if (strokeColor != null && strokeWidth > 0) {
+                setStroke(strokeWidth, strokeColor)
+            }
+        }
+    }
+
+    private fun pillText(text: String, textColor: Int, backgroundColor: Int): TextView {
+        return TextView(this).apply {
+            this.text = text
+            textSize = 11f
+            gravity = Gravity.CENTER
+            setTextColor(textColor)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = roundedDrawable(backgroundColor, dp(999).toFloat())
+        }
+    }
+
+    private fun circleButton(text: String, selected: Boolean, onClick: (View) -> Unit): Button {
+        return Button(this).apply {
+            this.text = text
+            textSize = 12f
+            isAllCaps = false
+            minWidth = dp(64)
+            minHeight = dp(34)
+            setPadding(dp(10), 0, dp(10), 0)
+            setTextColor(if (selected) Color.WHITE else 0xCCFFFFFF.toInt())
+            background = roundedDrawable(
+                if (selected) 0xFFE8734A.toInt() else 0x22FFFFFF,
+                dp(999).toFloat(),
+                if (selected) null else 0x22FFFFFF,
+                dp(1)
+            )
+            setOnClickListener(onClick)
+        }
+    }
+
+    private fun divider(): View {
+        return View(this).apply {
+            background = roundedDrawable(0x14FFFFFF, dp(1).toFloat())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(1)
+            ).apply {
+                topMargin = dp(10)
+                bottomMargin = dp(10)
+            }
+        }
     }
 
     private fun handleDrag(event: MotionEvent): Boolean {
@@ -208,12 +348,19 @@ class FloatingSubtitleService : Service() {
                 lastTouchY = event.rawY
                 lastWindowX = params.x
                 lastWindowY = params.y
+                setOverlayActive(true)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                params.x = lastWindowX + (event.rawX - lastTouchX).toInt()
-                params.y = lastWindowY + (event.rawY - lastTouchY).toInt()
+                val maxX = resources.displayMetrics.widthPixels / 2
+                val maxY = resources.displayMetrics.heightPixels - dp(80)
+                params.x = (lastWindowX + (event.rawX - lastTouchX).toInt()).coerceIn(-maxX, maxX)
+                params.y = (lastWindowY + (lastTouchY - event.rawY).toInt()).coerceIn(0, maxY)
                 overlayView?.let { windowManager.updateViewLayout(it, params) }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                setOverlayActive(false)
                 return true
             }
         }
@@ -221,20 +368,23 @@ class FloatingSubtitleService : Service() {
     }
 
     private fun loadDefaultWhisperModel() {
-        when (val status = modelManager.getModelStatus()) {
-            is ModelStatus.Ready -> {
-                val loaded = whisperEngine.loadModel(modelManager.defaultModelFile)
-                if (loaded) {
-                    updateAudioStatus("识别模型已加载：${modelManager.defaultModelFile.name}")
-                } else {
-                    updateOriginalSubtitle("模型加载失败：${status.path}")
-                    updateAudioStatus("识别模型加载失败")
-                }
-            }
-            is ModelStatus.Missing -> {
-                updateOriginalSubtitle("请先在主界面导入 whisper 模型：${status.expectedPath}")
-                updateAudioStatus("识别模型未加载")
-            }
+        modelManager.installBundledModelsIfNeeded()
+        val modelFiles = modelManager.getInstalledModelFiles()
+        if (modelFiles.isEmpty()) {
+            updateOriginalSubtitle("内置 whisper 模型安装失败，请检查 assets 中的 ggml 模型文件")
+            updateAudioStatus("识别模型未加载")
+            return
+        }
+
+        val loadedModel = modelFiles.firstOrNull { modelFile ->
+            whisperEngine.loadModel(modelFile)
+        }
+
+        if (loadedModel != null) {
+            updateAudioStatus("识别模型已加载：${loadedModel.name}")
+        } else {
+            updateOriginalSubtitle("模型加载失败：已尝试 ${modelFiles.joinToString { it.name }}")
+            updateAudioStatus("识别模型加载失败")
         }
     }
 
@@ -253,6 +403,7 @@ class FloatingSubtitleService : Service() {
     private fun startCapture(source: AudioCaptureSource) {
         stopCapture()
         captureSource = source
+        updateSourceBadge(source.name)
         updateAudioStatus("音频：${source.name} 启动中")
         runCatching {
             source.start { frame ->
@@ -312,8 +463,23 @@ class FloatingSubtitleService : Service() {
         mainHandler.post { translatedSubtitleText?.text = text }
     }
 
+    private fun updateSourceBadge(sourceName: String) {
+        mainHandler.post {
+            sourceBadgeText?.text = sourceName
+            sourceBadgeText?.setTextColor(
+                if (sourceName.contains("麦克风")) 0xFF90CAF9.toInt() else 0xFFF4A68A.toInt()
+            )
+            sourceBadgeText?.background = roundedDrawable(
+                if (sourceName.contains("麦克风")) 0x263F8CFF else 0x26E8734A,
+                dp(999).toFloat()
+            )
+        }
+    }
+
     private fun updateAudioStatus(text: String) {
-        mainHandler.post { statusText?.text = text }
+        mainHandler.post {
+            statusText?.text = text
+        }
     }
 
     private fun createNotificationChannel() {

@@ -12,12 +12,13 @@ class ModelManager(private val context: Context) {
         get() = File(modelsDir, DEFAULT_MODEL_NAME)
 
     fun getModelStatus(): ModelStatus {
-        installBundledDefaultModelIfNeeded()
-        val file = defaultModelFile
-        return if (file.exists() && file.length() > 0L) {
-            ModelStatus.Ready(file.absolutePath, file.length())
+        installBundledModelsIfNeeded()
+        val readyModels = getInstalledModelFiles()
+        return if (readyModels.isNotEmpty()) {
+            val preferred = readyModels.firstOrNull { it.name == DEFAULT_MODEL_NAME } ?: readyModels.first()
+            ModelStatus.Ready(preferred.absolutePath, preferred.length())
         } else {
-            ModelStatus.Missing(file.absolutePath)
+            ModelStatus.Missing(File(modelsDir, DEFAULT_MODEL_NAME).absolutePath)
         }
     }
 
@@ -33,15 +34,40 @@ class ModelManager(private val context: Context) {
     }
 
     fun installBundledDefaultModelIfNeeded(): Boolean {
-        if (defaultModelFile.exists() && defaultModelFile.length() > 0L) return false
-        return copyAssetModel(DEFAULT_MODEL_NAME, defaultModelFile)
+        return installBundledModelsIfNeeded()
+    }
+
+    fun installBundledModelsIfNeeded(): Boolean {
+        var installedAny = false
+        getBundledModelNames().forEach { assetName ->
+            val target = File(modelsDir, assetName)
+            if (!target.exists() || target.length() <= 0L) {
+                installedAny = copyAssetModel(assetName, target) || installedAny
+            }
+        }
+        return installedAny
+    }
+
+    fun getInstalledModelFiles(): List<File> {
+        return modelsDir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith("ggml-") && it.name.endsWith(".bin") && it.length() > 0L }
+            ?.sortedWith(compareBy<File> { modelPriority(it.name) }.thenBy { it.name })
+            .orEmpty()
     }
 
     fun getBundledModelNames(): List<String> {
         return context.assets.list("")
             ?.filter { it.startsWith("ggml-") && it.endsWith(".bin") }
-            ?.sorted()
+            ?.sortedWith(compareBy<String> { modelPriority(it) }.thenBy { it })
             .orEmpty()
+    }
+
+    private fun modelPriority(name: String): Int {
+        return when (name) {
+            "ggml-tiny.bin" -> 0
+            "ggml-base.bin" -> 1
+            else -> 10
+        }
     }
 
     private fun copyAssetModel(assetName: String, targetFile: File): Boolean {
