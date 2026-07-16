@@ -3,6 +3,7 @@ package com.lzz.movsub.audio
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MicCaptureSource(
@@ -25,6 +26,7 @@ class MicCaptureSource(
             AudioFormat.ENCODING_PCM_16BIT
         )
         val bufferSize = (minBufferSize * 2).coerceAtLeast(sampleRate)
+        Log.d("MovSubDebug", "mic_capture_config sampleRate=$sampleRate minBufferSize=$minBufferSize bufferSize=$bufferSize")
 
         audioRecord = AudioRecord.Builder()
             .setAudioSource(MediaRecorder.AudioSource.MIC)
@@ -61,6 +63,9 @@ class MicCaptureSource(
 
         while (running.get()) {
             val read = record.read(buffer, 0, buffer.size)
+            if (read <= 0) {
+                Log.d("MovSubDebug", "mic_read read=$read")
+            }
             if (read > 0) {
                 onFrame(
                     PcmAudioFrame(

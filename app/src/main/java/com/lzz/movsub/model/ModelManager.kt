@@ -2,6 +2,7 @@ package com.lzz.movsub.model
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import java.io.File
 
 class ModelManager(private val context: Context) {
@@ -41,8 +42,12 @@ class ModelManager(private val context: Context) {
         var installedAny = false
         getBundledModelNames().forEach { assetName ->
             val target = File(modelsDir, assetName)
-            if (!target.exists() || target.length() <= 0L) {
-                installedAny = copyAssetModel(assetName, target) || installedAny
+            val expectedSize = getAssetSize(assetName)
+            Log.d("MovSubDebug", "asset_model_check name=$assetName expected=$expectedSize targetExists=${target.exists()} targetSize=${target.length()}")
+            if (!target.exists() || target.length() <= 0L || target.length() != expectedSize) {
+                val copied = copyAssetModel(assetName, target)
+                Log.d("MovSubDebug", "asset_model_copy name=$assetName copied=$copied targetSize=${target.length()}")
+                installedAny = copied || installedAny
             }
         }
         return installedAny
@@ -75,12 +80,32 @@ class ModelManager(private val context: Context) {
         if (!assetExists) return false
 
         targetFile.parentFile?.mkdirs()
+        val tempFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
         context.assets.open(assetName).use { input ->
-            targetFile.outputStream().use { output ->
+            tempFile.outputStream().use { output ->
                 input.copyTo(output)
             }
         }
-        return targetFile.exists() && targetFile.length() > 0L
+        if (targetFile.exists()) targetFile.delete()
+        tempFile.renameTo(targetFile)
+        return targetFile.exists() && targetFile.length() == getAssetSize(assetName)
+    }
+
+    private fun getAssetSize(assetName: String): Long {
+        return runCatching {
+            context.assets.openFd(assetName).use { it.length }
+        }.getOrElse {
+            context.assets.open(assetName).use { input ->
+                var total = 0L
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    total += read
+                }
+                total
+            }
+        }
     }
 
     companion object {

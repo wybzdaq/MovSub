@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -45,9 +46,7 @@ class FloatingSubtitleService : Service() {
     private var lastWindowX = 0
     private var lastWindowY = 0
     private var resizeStartX = 0f
-    private var resizeStartY = 0f
-    private var resizeStartScale = 1f
-    private var overlayScale = 1f
+    private var resizeStartWidth = 0
     private var baseAlpha = 0.78f
     private var isPaused = false
     private var mediaProjection: MediaProjection? = null
@@ -56,6 +55,12 @@ class FloatingSubtitleService : Service() {
     private var translatedSubtitleText: TextView? = null
     private var statusText: TextView? = null
     private var sourceBadgeText: TextView? = null
+    private var pauseButton: Button? = null
+    private var playbackButton: Button? = null
+    private var micButton: Button? = null
+    private var closeButton: Button? = null
+    private var currentSourceName = "系统内音频"
+    private var isModelLoaded = false
     private val chunker = SpeechChunker()
     private val whisperEngine = WhisperEngine()
     private val translationEngine = MlKitTranslationEngine()
@@ -83,6 +88,7 @@ class FloatingSubtitleService : Service() {
         }
 
         if (resultCode != 0 && data != null) {
+            Log.d("MovSubDebug", "service_start resultCode=$resultCode")
             startForeground(NOTIFICATION_ID, createNotification())
             val projectionManager = getSystemService(MediaProjectionManager::class.java)
             mediaProjection = projectionManager.getMediaProjection(resultCode, data)
@@ -107,6 +113,10 @@ class FloatingSubtitleService : Service() {
         translatedSubtitleText = null
         statusText = null
         sourceBadgeText = null
+        pauseButton = null
+        playbackButton = null
+        micButton = null
+        closeButton = null
         super.onDestroy()
     }
 
@@ -155,13 +165,18 @@ class FloatingSubtitleService : Service() {
         val pauseButton = circleButton("暂停", false) {
             isPaused = !isPaused
             (it as Button).text = if (isPaused) "继续" else "暂停"
+            refreshControlButtons()
             updateOriginalSubtitle(if (isPaused) "Paused" else "Listening...")
             updateTranslatedSubtitle(if (isPaused) "已暂停" else "正在识别语音内容，字幕将实时显示在这里...")
         }
+        this.pauseButton = pauseButton
 
         val playbackButton = circleButton("内录", true) { startPlaybackCapture() }
+        this.playbackButton = playbackButton
         val micButton = circleButton("麦克风", false) { startMicCapture() }
+        this.micButton = micButton
         val closeButton = circleButton("关闭", false) { stopSelf() }
+        this.closeButton = closeButton
 
         val opacityBar = SeekBar(this).apply {
             max = 90
@@ -222,33 +237,23 @@ class FloatingSubtitleService : Service() {
             addView(resizeHandle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.END
             })
-            setOnTouchListener { _, event -> handleDrag(event) }
         }
 
         layoutParams = WindowManager.LayoutParams(
-            (resources.displayMetrics.widthPixels * 0.92f).toInt(),
+            (resources.displayMetrics.widthPixels * 0.72f).toInt(),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            x = 0
-            y = dp(24)
+            gravity = Gravity.TOP or Gravity.START
+            x = dp(24)
+            y = dp(160)
         }
 
         windowManager.addView(overlayView, layoutParams)
-        applyOverlayScale(overlayScale)
-    }
-
-    private fun applyOverlayScale(scale: Float) {
-        overlayScale = scale.coerceIn(0.6f, 1.4f)
-        overlayView?.apply {
-            pivotX = width / 2f
-            pivotY = height.toFloat()
-            scaleX = overlayScale
-            scaleY = overlayScale
-        }
+        updateOverlayDensity(layoutParams?.width ?: resources.displayMetrics.widthPixels)
+        refreshControlButtons()
     }
 
     private fun setOverlayActive(active: Boolean) {
@@ -256,19 +261,20 @@ class FloatingSubtitleService : Service() {
     }
 
     private fun handleResize(event: MotionEvent): Boolean {
+        val params = layoutParams ?: return false
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
                 resizeStartX = event.rawX
-                resizeStartY = event.rawY
-                resizeStartScale = overlayScale
+                resizeStartWidth = params.width
                 setOverlayActive(true)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val deltaX = event.rawX - resizeStartX
-                val deltaY = resizeStartY - event.rawY
-                val delta = (deltaX + deltaY) / dp(260).toFloat()
-                applyOverlayScale(resizeStartScale + delta)
+                val minWidth = (resources.displayMetrics.widthPixels * 0.45f).toInt()
+                val maxWidth = (resources.displayMetrics.widthPixels * 0.92f).toInt()
+                params.width = (resizeStartWidth + (event.rawX - resizeStartX).toInt()).coerceIn(minWidth, maxWidth)
+                updateOverlayDensity(params.width)
+                overlayView?.let { windowManager.updateViewLayout(it, params) }
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -311,11 +317,11 @@ class FloatingSubtitleService : Service() {
     private fun circleButton(text: String, selected: Boolean, onClick: (View) -> Unit): Button {
         return Button(this).apply {
             this.text = text
-            textSize = 12f
+            textSize = 11f
             isAllCaps = false
-            minWidth = dp(64)
-            minHeight = dp(34)
-            setPadding(dp(10), 0, dp(10), 0)
+            minWidth = dp(48)
+            minHeight = dp(30)
+            setPadding(dp(8), 0, dp(8), 0)
             setTextColor(if (selected) Color.WHITE else 0xCCFFFFFF.toInt())
             background = roundedDrawable(
                 if (selected) 0xFFE8734A.toInt() else 0x22FFFFFF,
@@ -324,6 +330,40 @@ class FloatingSubtitleService : Service() {
                 dp(1)
             )
             setOnClickListener(onClick)
+        }
+    }
+
+    private fun styleButton(button: Button?, selected: Boolean) {
+        button ?: return
+        button.setTextColor(if (selected) Color.WHITE else 0xCCFFFFFF.toInt())
+        button.background = roundedDrawable(
+            if (selected) 0xFFE8734A.toInt() else 0x22FFFFFF,
+            dp(999).toFloat(),
+            if (selected) null else 0x22FFFFFF,
+            dp(1)
+        )
+    }
+
+    private fun refreshControlButtons() {
+        styleButton(pauseButton, isPaused)
+        styleButton(playbackButton, currentSourceName.contains("系统") || currentSourceName.contains("内音频"))
+        styleButton(micButton, currentSourceName.contains("麦克风"))
+        styleButton(closeButton, false)
+    }
+
+    private fun updateOverlayDensity(width: Int) {
+        val minWidth = (resources.displayMetrics.widthPixels * 0.45f)
+        val maxWidth = (resources.displayMetrics.widthPixels * 0.92f)
+        val factor = ((width - minWidth) / (maxWidth - minWidth)).coerceIn(0f, 1f)
+        val densityScale = 0.82f + factor * 0.28f
+        originalSubtitleText?.textSize = 12f * densityScale
+        translatedSubtitleText?.textSize = 18f * densityScale
+        statusText?.textSize = 10f * densityScale
+        sourceBadgeText?.textSize = 10f * densityScale
+        listOf(pauseButton, playbackButton, micButton, closeButton).forEach { button ->
+            button?.textSize = 10f * densityScale
+            button?.minWidth = (dp(44) * densityScale).toInt()
+            button?.minHeight = (dp(28) * densityScale).toInt()
         }
     }
 
@@ -352,10 +392,12 @@ class FloatingSubtitleService : Service() {
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val maxX = resources.displayMetrics.widthPixels / 2
-                val maxY = resources.displayMetrics.heightPixels - dp(80)
-                params.x = (lastWindowX + (event.rawX - lastTouchX).toInt()).coerceIn(-maxX, maxX)
-                params.y = (lastWindowY + (lastTouchY - event.rawY).toInt()).coerceIn(0, maxY)
+                val viewWidth = overlayView?.width ?: 0
+                val viewHeight = overlayView?.height ?: 0
+                val maxX = (resources.displayMetrics.widthPixels - viewWidth).coerceAtLeast(0)
+                val maxY = (resources.displayMetrics.heightPixels - viewHeight).coerceAtLeast(0)
+                params.x = (lastWindowX + (event.rawX - lastTouchX).toInt()).coerceIn(0, maxX)
+                params.y = (lastWindowY + (event.rawY - lastTouchY).toInt()).coerceIn(0, maxY)
                 overlayView?.let { windowManager.updateViewLayout(it, params) }
                 return true
             }
@@ -370,25 +412,38 @@ class FloatingSubtitleService : Service() {
     private fun loadDefaultWhisperModel() {
         modelManager.installBundledModelsIfNeeded()
         val modelFiles = modelManager.getInstalledModelFiles()
+        val modelSummary = modelFiles.joinToString { "${it.name}:${it.length()}" }
+        Log.d("MovSubDebug", "model_files count=${modelFiles.size} files=$modelSummary")
         if (modelFiles.isEmpty()) {
+            isModelLoaded = false
             updateOriginalSubtitle("内置 whisper 模型安装失败，请检查 assets 中的 ggml 模型文件")
             updateAudioStatus("识别模型未加载")
             return
         }
 
         val loadedModel = modelFiles.firstOrNull { modelFile ->
-            whisperEngine.loadModel(modelFile)
+            val loaded = whisperEngine.loadModel(modelFile)
+            Log.d("MovSubDebug", "model_load name=${modelFile.name} size=${modelFile.length()} loaded=$loaded")
+            loaded
         }
 
         if (loadedModel != null) {
+            isModelLoaded = true
             updateAudioStatus("识别模型已加载：${loadedModel.name}")
         } else {
+            isModelLoaded = false
             updateOriginalSubtitle("模型加载失败：已尝试 ${modelFiles.joinToString { it.name }}")
             updateAudioStatus("识别模型加载失败")
         }
     }
 
     private fun startPlaybackCapture() {
+        if (!isModelLoaded) {
+            updateOriginalSubtitle("识别模型未加载，已停止音频识别")
+            updateAudioStatus("识别模型未加载")
+            Log.d("MovSubDebug", "capture_blocked reason=model_not_loaded")
+            return
+        }
         val projection = mediaProjection ?: run {
             updateAudioStatus("音频：没有系统内录授权")
             return
@@ -397,12 +452,19 @@ class FloatingSubtitleService : Service() {
     }
 
     private fun startMicCapture() {
+        if (!isModelLoaded) {
+            updateOriginalSubtitle("识别模型未加载，已停止音频识别")
+            updateAudioStatus("识别模型未加载")
+            Log.d("MovSubDebug", "capture_blocked reason=model_not_loaded")
+            return
+        }
         startCapture(MicCaptureSource())
     }
 
     private fun startCapture(source: AudioCaptureSource) {
         stopCapture()
         captureSource = source
+        Log.d("MovSubDebug", "capture_start source=${source.name}")
         updateSourceBadge(source.name)
         updateAudioStatus("音频：${source.name} 启动中")
         runCatching {
@@ -414,12 +476,14 @@ class FloatingSubtitleService : Service() {
                         updateAudioStatus("音频：${source.name} ${"%.1f".format(result.dbfs)} dBFS 缓冲 $progress%")
                     }
                     is ChunkerResult.Ready -> {
+                        Log.d("MovSubDebug", "chunk_ready source=${source.name} samples=${result.chunk.samples.size} duration=${result.chunk.durationMillis} dbfs=${result.chunk.averageDbfs}")
                         updateAudioStatus(
                             "音频：${source.name} 已生成 ${result.chunk.durationMillis}ms 语音片段，识别中"
                         )
                         transcribeChunk(result.chunk)
                     }
                     is ChunkerResult.Silence -> {
+                        Log.d("MovSubDebug", "chunk_silence source=${source.name} dbfs=${result.averageDbfs}")
                         updateAudioStatus("音频：${source.name} 静音片段 ${"%.1f".format(result.averageDbfs)} dBFS")
                     }
                 }
@@ -437,16 +501,30 @@ class FloatingSubtitleService : Service() {
     }
 
     private fun transcribeChunk(chunk: SpeechChunk) {
+        if (!isModelLoaded || !whisperEngine.isAvailable()) {
+            Log.d("MovSubDebug", "transcribe_blocked reason=model_not_loaded")
+            updateOriginalSubtitle("识别模型未加载，无法开始语音识别")
+            updateAudioStatus("识别模型未加载")
+            return
+        }
         Thread({
             runCatching {
                 whisperEngine.transcribe(chunk)
             }.onSuccess { result ->
+                Log.d("MovSubDebug", "transcribe_result language=${result.language} textLength=${result.text.length} text=${result.text.take(120)}")
                 updateOriginalSubtitle(result.text)
+                if (result.text.isBlank()) {
+                    Log.d("MovSubDebug", "translation_skipped reason=empty_asr_text")
+                    updateAudioStatus("识别为空：${result.sourceName} ${result.durationMillis}ms")
+                    return@onSuccess
+                }
+                Log.d("MovSubDebug", "translation_start source=${result.language} target=zh textLength=${result.text.length}")
                 val translation = translationEngine.translate(
                     text = result.text,
                     sourceLanguage = result.language,
                     targetLanguage = "zh"
                 )
+                Log.d("MovSubDebug", "translation_result engine=${translation.engineName} textLength=${translation.translatedText.length} text=${translation.translatedText.take(120)}")
                 updateTranslatedSubtitle(translation.translatedText)
                 updateAudioStatus("识别/翻译：${result.sourceName} ${result.durationMillis}ms ${translation.engineName}")
             }.onFailure {
@@ -464,6 +542,7 @@ class FloatingSubtitleService : Service() {
     }
 
     private fun updateSourceBadge(sourceName: String) {
+        currentSourceName = sourceName
         mainHandler.post {
             sourceBadgeText?.text = sourceName
             sourceBadgeText?.setTextColor(
@@ -473,6 +552,7 @@ class FloatingSubtitleService : Service() {
                 if (sourceName.contains("麦克风")) 0x263F8CFF else 0x26E8734A,
                 dp(999).toFloat()
             )
+            refreshControlButtons()
         }
     }
 

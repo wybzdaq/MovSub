@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.projection.MediaProjection
+import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
 
 class PlaybackCaptureSource(
@@ -28,6 +29,7 @@ class PlaybackCaptureSource(
             AudioFormat.ENCODING_PCM_16BIT
         )
         val bufferSize = (minBufferSize * 2).coerceAtLeast(sampleRate)
+        Log.d("MovSubDebug", "playback_capture_config sampleRate=$sampleRate minBufferSize=$minBufferSize bufferSize=$bufferSize")
 
         val captureConfig = AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
             .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
@@ -41,12 +43,26 @@ class PlaybackCaptureSource(
             .setChannelMask(channelMask)
             .build()
 
-        audioRecord = AudioRecord.Builder()
+        val builtRecord = AudioRecord.Builder()
             .setAudioFormat(format)
             .setBufferSizeInBytes(bufferSize)
             .setAudioPlaybackCaptureConfig(captureConfig)
             .build()
-            .also { it.startRecording() }
+
+        if (builtRecord.state != AudioRecord.STATE_INITIALIZED) {
+            running.set(false)
+            builtRecord.release()
+            throw IllegalStateException("Playback AudioRecord 初始化失败")
+        }
+
+        builtRecord.startRecording()
+        Log.d("MovSubDebug", "playback_capture_state state=${builtRecord.state} recordingState=${builtRecord.recordingState}")
+        if (builtRecord.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+            running.set(false)
+            builtRecord.release()
+            throw IllegalStateException("Playback AudioRecord 未进入录音状态")
+        }
+        audioRecord = builtRecord
 
         captureThread = Thread({ readLoop(bufferSize, onFrame) }, "PlaybackCaptureSource").apply {
             start()
@@ -67,10 +83,19 @@ class PlaybackCaptureSource(
     private fun readLoop(bufferSize: Int, onFrame: (PcmAudioFrame) -> Unit) {
         val record = audioRecord ?: return
         val buffer = ShortArray(bufferSize / BYTES_PER_SAMPLE)
+        var readLogCount = 0
 
         while (running.get()) {
             val read = record.read(buffer, 0, buffer.size)
+            if (read <= 0) {
+                Log.d("MovSubDebug", "playback_read read=$read")
+            }
             if (read > 0) {
+                if (readLogCount < 20) {
+                    val dbfs = AudioLevelMeter.dbfs(buffer, read)
+                    Log.d("MovSubDebug", "playback_read read=$read dbfs=${"%.1f".format(dbfs)}")
+                    readLogCount += 1
+                }
                 onFrame(
                     PcmAudioFrame(
                         samples = buffer.copyOf(read),

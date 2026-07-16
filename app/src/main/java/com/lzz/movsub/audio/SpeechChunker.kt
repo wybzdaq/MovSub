@@ -4,8 +4,9 @@ import kotlin.math.roundToInt
 
 class SpeechChunker(
     private val chunkMillis: Int = 3_000,
-    private val silenceThresholdDbfs: Float = -55f,
-    private val minSpeechFrames: Int = 2
+    private val silenceThresholdDbfs: Float = -45f,
+    private val minSpeechFrames: Int = 3,
+    private val minAverageDbfs: Float = -38f
 ) {
     private val samples = ArrayList<Short>()
     private var chunkStartMillis: Long = 0L
@@ -40,7 +41,7 @@ class SpeechChunker(
             chunkSamples[index] = samples[index]
         }
 
-        val result = if (speechFrameCount >= minSpeechFrames) {
+        val result = if (speechFrameCount >= minSpeechFrames && averageDbfs >= minAverageDbfs) {
             ChunkerResult.Ready(
                 SpeechChunk(
                     samples = chunkSamples,
