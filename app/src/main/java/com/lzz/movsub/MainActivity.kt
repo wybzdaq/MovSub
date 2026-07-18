@@ -3,6 +3,7 @@ package com.lzz.movsub
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
@@ -12,40 +13,51 @@ import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import com.lzz.movsub.model.ModelManager
-import com.lzz.movsub.model.ModelStatus
+import com.lzz.movsub.model.ModelInstallResult
+import com.lzz.movsub.model.ModelPackManager
 import com.lzz.movsub.overlay.FloatingSubtitleService
+import com.lzz.movsub.session.SourceLanguage
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
-    private lateinit var statusView: TextView
-    private lateinit var modelStatusView: TextView
-    private val modelManager by lazy { ModelManager(this) }
+    private val modelPacks by lazy { ModelPackManager(this) }
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private var selectedLanguage = SourceLanguage.JAPANESE
+    private lateinit var permissionStatus: TextView
+    private lateinit var modelStatus: TextView
+    private lateinit var startButton: Button
 
-    private val mediaProjectionLauncher = registerForActivityResult(
+    private val projectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            FloatingSubtitleService.start(
-                context = this,
-                resultCode = result.resultCode,
-                data = result.data!!
-            )
-            statusView.text = "字幕悬浮窗已启动"
+            FloatingSubtitleService.start(this, result.resultCode, result.data!!, selectedLanguage)
+            permissionStatus.text = "字幕服务已启动，可以返回播放器"
         } else {
-            statusView.text = "未获得系统音频采集授权"
+            permissionStatus.text = "系统内音采集授权未完成"
         }
     }
 
+    private val modelPackLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) importModelPack(uri)
+    }
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { updateStatus() }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        modelManager.installBundledDefaultModelIfNeeded()
-        setContentView(createContentView())
+        setContentView(contentView())
     }
 
     override fun onResume() {
@@ -53,160 +65,140 @@ class MainActivity : AppCompatActivity() {
         updateStatus()
     }
 
-    private fun createContentView(): ScrollView {
-        statusView = label("准备启动 MovSub Helper", 15f, 0xFF6B5248.toInt())
-        modelStatusView = label("模型状态检查中", 13f, 0xFF9C8578.toInt())
+    override fun onDestroy() {
+        ioExecutor.shutdownNow()
+        super.onDestroy()
+    }
 
-        val title = label("MovSub Helper", 28f, 0xFF2D1F1A.toInt()).apply {
-            gravity = Gravity.CENTER
-        }
-        val subtitle = label("影片字幕助手 · 英/日转中文 · 本地 whisper", 14f, 0xFF9C8578.toInt()).apply {
-            gravity = Gravity.CENTER
-        }
-
-        val modelCard = card().apply {
-            addView(label("识别模型", 16f, 0xFF2D1F1A.toInt()))
-            addView(modelStatusView)
-            addView(label("默认使用内置 ggml-tiny.bin；加载失败会自动尝试 ggml-base.bin。", 12f, 0xFF9C8578.toInt()))
-        }
-
-        val permissionCard = card().apply {
-            addView(label("权限", 16f, Color.WHITE))
-            addView(statusView)
-            addView(roundedButton("开启悬浮窗权限", false) { openOverlaySettings() })
-            addView(roundedButton("申请通知和麦克风权限", false) { requestRuntimePermissions() })
-        }
-
-        val actionCard = card().apply {
-            addView(label("字幕悬浮窗", 16f, Color.WHITE))
-            addView(roundedButton("启动字幕悬浮窗", true) { startSubtitleOverlay() })
-            addView(roundedButton("关闭字幕悬浮窗", false) {
-                FloatingSubtitleService.stop(this@MainActivity)
-                statusView.text = "字幕悬浮窗已关闭"
-            })
-        }
-
-        val content = LinearLayout(this).apply {
+    private fun contentView(): ScrollView {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(44), dp(24), dp(24))
-            setBackgroundColor(0xFFFFF8F4.toInt())
-            addView(title)
-            addView(subtitle, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(22) })
-            addView(modelCard)
-            addView(permissionCard)
-            addView(actionCard)
+            setPadding(dp(22), dp(36), dp(22), dp(28))
+            setBackgroundColor(0xFFF7F7FA.toInt())
         }
+        root.addView(label("MovSub", 30f, 0xFF17191E.toInt()).apply { gravity = Gravity.CENTER })
+        root.addView(label("日语 / 英语视频 · 离线中文字幕", 14f, 0xFF6D7078.toInt()).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(20))
+        })
 
-        return ScrollView(this).apply {
-            setBackgroundColor(0xFFFFF8F4.toInt())
-            addView(content)
+        modelStatus = label("检查模型包…", 14f, 0xFF575B66.toInt())
+        val languageGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+            val japanese = radio("日语 → 中文", true)
+            val english = radio("英语 → 中文", false)
+            addView(japanese, LinearLayout.LayoutParams(0, dp(46), 1f))
+            addView(english, LinearLayout.LayoutParams(0, dp(46), 1f))
+            setOnCheckedChangeListener { _, checked ->
+                selectedLanguage = if (checked == japanese.id) SourceLanguage.JAPANESE else SourceLanguage.ENGLISH
+                updateStatus()
+            }
         }
+        root.addView(card("1. 选择视频语言", languageGroup, modelStatus,
+            button("导入离线模型包 (.zip)", false) {
+                modelPackLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+            }))
+
+        permissionStatus = label("检查权限…", 14f, 0xFF575B66.toInt())
+        root.addView(card("2. 必需权限", permissionStatus,
+            button("开启悬浮窗权限", false) { openOverlaySettings() },
+            button("授予通知 / 麦克风权限", false) { requestPermissions() }))
+
+        startButton = button("启动实时字幕", true) { startSubtitles() }
+        root.addView(card("3. 开始", label("字幕条不拦截播放器触摸；底部胶囊可单独拖动。", 13f, 0xFF6D7078.toInt()),
+            startButton,
+            button("停止字幕", false) { FloatingSubtitleService.stop(this) }))
+
+        return ScrollView(this).apply { addView(root) }
     }
 
-    private fun updateStatus() {
-        statusView.text = if (Settings.canDrawOverlays(this)) {
-            "悬浮窗权限已开启"
-        } else {
-            "请先开启悬浮窗权限"
-        }
-
-        modelStatusView.text = when (val status = modelManager.getModelStatus()) {
-            is ModelStatus.Ready -> "已加载内置模型：${status.sizeBytes / 1024 / 1024} MB"
-            is ModelStatus.Missing -> "内置模型安装失败：${status.expectedPath}"
-        }
-    }
-
-    private fun openOverlaySettings() {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            Uri.parse("package:$packageName")
-        )
-        startActivity(intent)
-    }
-
-    private fun requestRuntimePermissions() {
-        val permissions = buildList {
-            add(Manifest.permission.RECORD_AUDIO)
-            add(Manifest.permission.POST_NOTIFICATIONS)
-        }.filter {
-            ContextCompat.checkSelfPermission(this, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
-        }.toTypedArray()
-
-        if (permissions.isNotEmpty()) {
-            ActivityCompat.requestPermissions(this, permissions, 1001)
-        }
-    }
-
-    private fun startSubtitleOverlay() {
-        if (!Settings.canDrawOverlays(this)) {
-            openOverlaySettings()
-            return
-        }
-
-        modelManager.installBundledDefaultModelIfNeeded()
-        val projectionManager = getSystemService(MediaProjectionManager::class.java)
-        mediaProjectionLauncher.launch(projectionManager.createScreenCaptureIntent())
-    }
-
-    private fun card(): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(16))
-            background = roundedDrawable(0xFFFFFFFF.toInt(), dp(22).toFloat(), 0xFFF0DDD4.toInt(), dp(1))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(14) }
-        }
-    }
-
-    private fun label(text: String, size: Float, color: Int): TextView {
-        return TextView(this).apply {
-            this.text = text
-            textSize = size
-            setTextColor(color)
-            setPadding(0, dp(3), 0, dp(3))
-        }
-    }
-
-    private fun roundedButton(text: String, primary: Boolean, onClick: () -> Unit): Button {
-        return Button(this).apply {
-            this.text = text
-            textSize = 15f
-            isAllCaps = false
-            setTextColor(if (primary) Color.WHITE else 0xFF6B5248.toInt())
-            background = roundedDrawable(
-                if (primary) 0xFFE8734A.toInt() else 0xFFFFF0E8.toInt(),
-                dp(999).toFloat(),
-                if (primary) null else 0xFFF0DDD4.toInt(),
-                dp(1)
-            )
-            setOnClickListener { onClick() }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(48)
-            ).apply { topMargin = dp(10) }
-        }
-    }
-
-    private fun roundedDrawable(
-        color: Int,
-        radius: Float,
-        strokeColor: Int? = null,
-        strokeWidth: Int = 0
-    ): GradientDrawable {
-        return GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(color)
-            cornerRadius = radius
-            if (strokeColor != null && strokeWidth > 0) {
-                setStroke(strokeWidth, strokeColor)
+    private fun importModelPack(uri: Uri) {
+        modelStatus.text = "正在校验并安装模型包…"
+        ioExecutor.execute {
+            val result = runCatching { modelPacks.import(uri) }
+                .getOrElse { ModelInstallResult.Failure(it.message ?: "导入失败", null) }
+            runOnUiThread {
+                modelStatus.text = when (result) {
+                    is ModelInstallResult.Success -> "已安装 ${result.pack.manifest.language.label()} 模型包 ${result.pack.manifest.version}"
+                    is ModelInstallResult.Failure -> "导入失败：${result.message}"
+                }
+                updateStatus()
             }
         }
     }
 
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+    private fun updateStatus() {
+        val pack = modelPacks.activePack(selectedLanguage)
+        modelStatus.text = pack?.let {
+            "${selectedLanguage.label()}模型已就绪 · ${it.manifest.version}"
+        } ?: "尚未安装${selectedLanguage.label()}完整模型包"
+
+        val overlay = Settings.canDrawOverlays(this)
+        val audio = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        permissionStatus.text = buildString {
+            append(if (overlay) "悬浮窗已授权" else "需要悬浮窗权限")
+            append(" · ")
+            append(if (audio) "麦克风回退可用" else "麦克风回退未授权")
+        }
+        startButton.isEnabled = overlay && pack != null
+        startButton.alpha = if (startButton.isEnabled) 1f else 0.45f
+    }
+
+    private fun startSubtitles() {
+        if (!Settings.canDrawOverlays(this)) {
+            openOverlaySettings()
+            return
+        }
+        if (modelPacks.activePack(selectedLanguage) == null) {
+            modelStatus.text = "请先导入${selectedLanguage.label()}模型包"
+            return
+        }
+        val manager = getSystemService(MediaProjectionManager::class.java)
+        projectionLauncher.launch(manager.createScreenCaptureIntent())
+    }
+
+    private fun openOverlaySettings() = startActivity(Intent(
+        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+        Uri.parse("package:$packageName")
+    ))
+
+    private fun requestPermissions() {
+        val requested = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            add(Manifest.permission.POST_NOTIFICATIONS)
+        }.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+        if (requested.isNotEmpty()) permissionLauncher.launch(requested.toTypedArray())
+    }
+
+    private fun card(title: String, vararg children: android.view.View) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(17), dp(15), dp(17), dp(16))
+        background = rounded(0xFFFFFFFF.toInt(), dp(18).toFloat(), 0xFFE2E3E8.toInt())
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(13) }
+        addView(label(title, 17f, 0xFF202228.toInt()))
+        children.forEach(::addView)
+    }
+
+    private fun label(value: String, size: Float, color: Int) = TextView(this).apply {
+        text = value; textSize = size; setTextColor(color); setPadding(0, dp(4), 0, dp(4))
+    }
+
+    private fun radio(value: String, checked: Boolean) = RadioButton(this).apply {
+        id = android.view.View.generateViewId(); text = value; isChecked = checked; textSize = 14f
+    }
+
+    private fun button(value: String, primary: Boolean, click: () -> Unit) = Button(this).apply {
+        text = value; isAllCaps = false; textSize = 14f
+        setTextColor(if (primary) Color.WHITE else 0xFF343740.toInt())
+        background = rounded(if (primary) 0xFF5865F2.toInt() else 0xFFF0F1F5.toInt(), dp(999).toFloat())
+        layoutParams = LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(9) }
+        setOnClickListener { click() }
+    }
+
+    private fun rounded(color: Int, radius: Float, stroke: Int? = null) = GradientDrawable().apply {
+        setColor(color); cornerRadius = radius; if (stroke != null) setStroke(dp(1), stroke)
+    }
+
+    private fun SourceLanguage.label() = if (this == SourceLanguage.JAPANESE) "日语" else "英语"
+    private fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
 }

@@ -1,0 +1,99 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)]
+    [ValidateSet("ja", "en")]
+    [string]$Language,
+
+    [Parameter(Mandatory = $true)]
+    [string]$AsrDirectory,
+
+    [Parameter(Mandatory = $true)]
+    [string]$TranslationDirectory,
+
+    [Parameter(Mandatory = $true)]
+    [string]$OutputZip,
+
+    [string]$Version = "1.0.0",
+    [ValidateRange(500, 30000)]
+    [int]$MaxWindowMs = 5000
+)
+
+$ErrorActionPreference = "Stop"
+
+$asrRoot = (Resolve-Path -LiteralPath $AsrDirectory).Path
+$translationRoot = (Resolve-Path -LiteralPath $TranslationDirectory).Path
+$outputPath = [System.IO.Path]::GetFullPath($OutputZip)
+
+$inputs = [ordered]@{
+    "asr/libencoder.so" = Join-Path $asrRoot "libencoder.so"
+    "asr/libdecoder.so" = Join-Path $asrRoot "libdecoder.so"
+    "asr/tokens.txt" = Join-Path $asrRoot "tokens.txt"
+    "translation/encoder.onnx" = Join-Path $translationRoot "NLLB_encoder.onnx"
+    "translation/decoder.onnx" = Join-Path $translationRoot "NLLB_decoder.onnx"
+    "translation/cache_initializer.onnx" = Join-Path $translationRoot "NLLB_cache_initializer.onnx"
+    "translation/embed_and_lm_head.onnx" = Join-Path $translationRoot "NLLB_embed_and_lm_head.onnx"
+    "translation/sentencepiece_bpe.model" = Join-Path $translationRoot "sentencepiece_bpe.model"
+}
+
+foreach ($source in $inputs.Values) {
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+        throw "Missing required model file: $source"
+    }
+}
+
+$staging = Join-Path ([System.IO.Path]::GetTempPath()) ("movsub-pack-" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $staging | Out-Null
+
+try {
+    $files = [ordered]@{}
+    foreach ($entry in $inputs.GetEnumerator()) {
+        $destination = Join-Path $staging ($entry.Key.Replace("/", [System.IO.Path]::DirectorySeparatorChar))
+        New-Item -ItemType Directory -Path ([System.IO.Path]::GetDirectoryName($destination)) -Force | Out-Null
+        Copy-Item -LiteralPath $entry.Value -Destination $destination
+        $copied = Get-Item -LiteralPath $destination
+        $files[$entry.Key] = [ordered]@{
+            sha256 = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
+            sizeBytes = $copied.Length
+        }
+    }
+
+    $manifest = [ordered]@{
+        schemaVersion = 1
+        packId = "movsub-$Language-offline"
+        language = $Language
+        version = $Version
+        asr = [ordered]@{
+            engine = "sherpa-onnx-qnn-moonshine"
+            encoder = "asr/libencoder.so"
+            decoder = "asr/libdecoder.so"
+            tokens = "asr/tokens.txt"
+            maxWindowMs = $MaxWindowMs
+        }
+        translation = [ordered]@{
+            engine = "nllb-onnx"
+            encoder = "translation/encoder.onnx"
+            decoder = "translation/decoder.onnx"
+            cacheInitializer = "translation/cache_initializer.onnx"
+            embedAndLmHead = "translation/embed_and_lm_head.onnx"
+            tokenizer = "translation/sentencepiece_bpe.model"
+        }
+        files = $files
+    }
+
+    $manifestJson = $manifest | ConvertTo-Json -Depth 8
+    [System.IO.File]::WriteAllText(
+        (Join-Path $staging "manifest.json"),
+        $manifestJson,
+        [System.Text.UTF8Encoding]::new($false)
+    )
+    New-Item -ItemType Directory -Path ([System.IO.Path]::GetDirectoryName($outputPath)) -Force | Out-Null
+    if (Test-Path -LiteralPath $outputPath) {
+        throw "Output already exists: $outputPath"
+    }
+    Compress-Archive -Path (Join-Path $staging "*") -DestinationPath $outputPath -CompressionLevel Optimal
+    Write-Host "Created MovSub model pack: $outputPath"
+} finally {
+    if (Test-Path -LiteralPath $staging) {
+        Remove-Item -LiteralPath $staging -Recurse -Force
+    }
+}
