@@ -7,6 +7,7 @@ import com.lzz.movsub.model.ModelPackManifest
 import com.lzz.movsub.model.TranslationModelManifest
 import com.lzz.movsub.session.SourceLanguage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -66,6 +67,37 @@ class QnnSenseVoicePathsTest {
     @Test(expected = IllegalArgumentException::class)
     fun rejectsADeviceThatCannotLoadTheBundledV81Runtime() {
         QnnDeviceCompatibility.requireSupportedSoc("SM8550")
+    }
+
+    @Test
+    fun retriesGenericModelOnceAfterRemovingAStaleGeneratedContext() {
+        val cache = temporaryFolder.newFolder("stale-context")
+        cache.resolve("sense-voice.bin").writeText("partial")
+        var attempts = 0
+
+        val result = GeneratedQnnCacheRecovery.run(cache, generated = true) {
+            attempts += 1
+            if (attempts == 1) error("invalid context")
+            assertFalse(cache.resolve("sense-voice.bin").exists())
+            "ready"
+        }
+
+        assertEquals("ready", result)
+        assertEquals(2, attempts)
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun neverDeletesOrRetriesAPrecompiledContext() {
+        val packDirectory = temporaryFolder.newFolder("precompiled")
+        val context = packDirectory.resolve("model.bin").apply { writeText("official") }
+
+        try {
+            GeneratedQnnCacheRecovery.run(packDirectory, generated = false) {
+                error("incompatible runtime")
+            }
+        } finally {
+            assertTrue(context.isFile)
+        }
     }
 
     private fun manifest(): ModelPackManifest = ModelPackManifest(

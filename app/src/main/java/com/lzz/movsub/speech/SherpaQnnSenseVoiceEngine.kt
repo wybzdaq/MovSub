@@ -23,6 +23,28 @@ object QnnDeviceCompatibility {
     }
 }
 
+object GeneratedQnnCacheRecovery {
+    fun <T> run(cacheDirectory: File, generated: Boolean, initialize: () -> T): T {
+        if (!generated) return initialize()
+        return try {
+            initialize()
+        } catch (firstFailure: Exception) {
+            check(!cacheDirectory.exists() || cacheDirectory.deleteRecursively()) {
+                "Unable to clear QNN context cache: ${cacheDirectory.absolutePath}"
+            }
+            check(cacheDirectory.mkdirs() || cacheDirectory.isDirectory) {
+                "Unable to recreate QNN context cache: ${cacheDirectory.absolutePath}"
+            }
+            try {
+                initialize()
+            } catch (secondFailure: Exception) {
+                secondFailure.addSuppressed(firstFailure)
+                throw secondFailure
+            }
+        }
+    }
+}
+
 data class QnnSenseVoicePaths(
     val model: File?,
     val tokens: File,
@@ -109,11 +131,17 @@ class SherpaQnnSenseVoiceEngine private constructor(
                 provider = "qnn",
                 tokens = paths.tokens.absolutePath
             )
-            return SherpaQnnSenseVoiceEngine(
-                recognizer = OfflineRecognizer(
+            val recognizer = GeneratedQnnCacheRecovery.run(
+                cacheDirectory = paths.contextBinary.parentFile,
+                generated = paths.model != null
+            ) {
+                OfflineRecognizer(
                     assetManager = null,
                     config = OfflineRecognizerConfig(modelConfig = model)
-                ),
+                )
+            }
+            return SherpaQnnSenseVoiceEngine(
+                recognizer = recognizer,
                 fallbackLanguage = requestedLanguage
             )
         }
