@@ -235,18 +235,18 @@ class FloatingSubtitleService : Service() {
             addView(translatedText)
         }
         subtitleView = subtitle
-        windows.addView(subtitle, WindowManager.LayoutParams(
+        val subtitleParams = WindowManager.LayoutParams(
             resources.displayMetrics.widthPixels - dp(32),
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             y = dp(52)
-        })
+        }
+        subtitle.setOnTouchListener(DragTouchListener(subtitle, subtitleParams))
+        windows.addView(subtitle, subtitleParams)
 
         statusText = textView("准备中", 12f, Color.WHITE)
         languageButton = capsuleButton(language.shortLabel()) { switchLanguage() }

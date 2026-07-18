@@ -34,4 +34,4 @@ V1.1 开启 Android legacy JNI packaging，安装时会把 QNN/HTP 原生库解�
 .\gradlew.bat --no-daemon clean :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-模型包格式与生成方式见 [docs/model-pack.md](docs/model-pack.md)，当前验收状态见 [docs/v1-acceptance-report.md](docs/v1-acceptance-report.md)。
+完整实现、V1.1 故障修复和验收边界见 [docs/v1-implementation-summary.md](docs/v1-implementation-summary.md)。模型包格式与生成方式见 [docs/model-pack.md](docs/model-pack.md)，当前验收状态见 [docs/v1-acceptance-report.md](docs/v1-acceptance-report.md)。
