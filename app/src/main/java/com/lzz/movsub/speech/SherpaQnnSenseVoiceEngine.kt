@@ -115,7 +115,8 @@ class SherpaQnnSenseVoiceEngine private constructor(
                     "Missing precompiled ASR context: ${paths.contextBinary.name}"
                 }
             }
-            OfflineRecognizer.prependAdspLibraryPath(nativeLibraryDir.absolutePath)
+            val extractedRuntime = QnnRuntimeLayout.requireExtracted(nativeLibraryDir)
+            OfflineRecognizer.prependAdspLibraryPath(extractedRuntime.absolutePath)
             val model = OfflineModelConfig(
                 senseVoice = OfflineSenseVoiceModelConfig(
                     model = paths.model?.absolutePath.orEmpty(),

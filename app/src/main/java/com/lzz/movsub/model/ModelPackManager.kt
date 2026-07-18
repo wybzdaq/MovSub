@@ -8,11 +8,20 @@ class ModelPackManager(context: Context) {
     private val appContext = context.applicationContext
     private val installer = ModelPackInstaller(appContext.filesDir.resolve("model-packs"))
 
-    fun import(uri: Uri): ModelInstallResult {
-        val input = requireNotNull(appContext.contentResolver.openInputStream(uri)) {
+    fun import(
+        uri: Uri,
+        onProgress: (ModelImportProgress) -> Unit = {}
+    ): ModelInstallResult {
+        val descriptor = requireNotNull(appContext.contentResolver.openAssetFileDescriptor(uri, "r")) {
             "无法打开模型包"
         }
-        return input.use(installer::install)
+        return descriptor.use {
+            ModelImportProgressInputStream(
+                input = it.createInputStream(),
+                totalBytes = it.length,
+                onProgress = onProgress
+            ).use(installer::install)
+        }
     }
 
     fun activePack(language: SourceLanguage): InstalledModelPack? {

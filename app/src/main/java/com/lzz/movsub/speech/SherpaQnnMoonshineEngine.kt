@@ -85,7 +85,8 @@ class SherpaQnnMoonshineEngine private constructor(
                 require(file.isFile && file.length() > 0L) { "Missing ASR model file: ${file.name}" }
             }
 
-            OfflineRecognizer.prependAdspLibraryPath(nativeLibraryDir.absolutePath)
+            val extractedRuntime = QnnRuntimeLayout.requireExtracted(nativeLibraryDir)
+            OfflineRecognizer.prependAdspLibraryPath(extractedRuntime.absolutePath)
             val qnn = QnnConfig(
                 backendLib = "libQnnHtp.so",
                 contextBinary = "${paths.encoderContext.absolutePath},${paths.decoderContext.absolutePath}",

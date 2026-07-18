@@ -11,15 +11,19 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import com.lzz.movsub.model.ModelImportProgress
 import com.lzz.movsub.model.ModelInstallResult
 import com.lzz.movsub.model.ModelPackManager
 import com.lzz.movsub.overlay.FloatingSubtitleService
@@ -32,7 +36,12 @@ class MainActivity : AppCompatActivity() {
     private var selectedLanguage = SourceLanguage.AUTO
     private lateinit var permissionStatus: TextView
     private lateinit var modelStatus: TextView
+    private lateinit var modelImportProgress: ProgressBar
+    private lateinit var modelImportButton: Button
     private lateinit var startButton: Button
+    private var modelImporting = false
+    private var modelImportResult: String? = null
+    private var modelImportSucceeded = false
 
     private val projectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -79,10 +88,19 @@ class MainActivity : AppCompatActivity() {
         root.addView(label("MovSub", 30f, 0xFF17191E.toInt()).apply { gravity = Gravity.CENTER })
         root.addView(label("日语 / 英语视频 · 离线中文字幕", 14f, 0xFF6D7078.toInt()).apply {
             gravity = Gravity.CENTER
+        })
+        root.addView(label("v${appVersionName()} · SM8850 / HTP V81", 12f, 0xFF8A8D95.toInt()).apply {
+            gravity = Gravity.CENTER
             setPadding(0, 0, 0, dp(20))
         })
 
         modelStatus = label("检查模型包…", 14f, 0xFF575B66.toInt())
+        modelImportProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            visibility = View.GONE
+            isIndeterminate = false
+        }
         val languageGroup = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
             val automatic = radio("日英自动", true)
@@ -100,10 +118,18 @@ class MainActivity : AppCompatActivity() {
                 updateStatus()
             }
         }
-        root.addView(card("1. 选择视频语言", languageGroup, modelStatus,
-            button("导入离线模型包 (.zip)", false) {
+        modelImportButton = button("导入离线模型包 (.zip)", false) {
+            if (!modelImporting) {
                 modelPackLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
-            }))
+            }
+        }
+        root.addView(card(
+            "1. 离线模型与语言",
+            languageGroup,
+            modelStatus,
+            modelImportProgress,
+            modelImportButton
+        ))
 
         permissionStatus = label("检查权限…", 14f, 0xFF575B66.toInt())
         root.addView(card("2. 必需权限", permissionStatus,
@@ -119,25 +145,73 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun importModelPack(uri: Uri) {
-        modelStatus.text = "正在校验并安装模型包…"
+        modelImporting = true
+        modelImportResult = null
+        modelImportSucceeded = false
+        modelImportProgress.progress = 0
+        modelImportProgress.isIndeterminate = false
+        modelImportProgress.visibility = View.VISIBLE
+        modelStatus.setTextColor(0xFF575B66.toInt())
+        modelStatus.text = "正在读取模型包 · 0%"
+        updateStatus()
         ioExecutor.execute {
-            val result = runCatching { modelPacks.import(uri) }
+            val result = runCatching {
+                modelPacks.import(uri) { progress ->
+                    runOnUiThread { showModelImportProgress(progress) }
+                }
+            }
                 .getOrElse { ModelInstallResult.Failure(it.message ?: "导入失败", null) }
             runOnUiThread {
-                modelStatus.text = when (result) {
-                    is ModelInstallResult.Success -> "已安装 ${result.pack.manifest.language.label()} 模型包 ${result.pack.manifest.version}"
-                    is ModelInstallResult.Failure -> "导入失败：${result.message}"
+                modelImporting = false
+                modelImportProgress.visibility = View.GONE
+                when (result) {
+                    is ModelInstallResult.Success -> {
+                        modelImportSucceeded = true
+                        modelImportResult = "模型导入成功 ✓ · ${result.pack.manifest.language.label()} ${result.pack.manifest.version}"
+                        Toast.makeText(this, "模型导入并校验成功", Toast.LENGTH_LONG).show()
+                    }
+                    is ModelInstallResult.Failure -> {
+                        modelImportSucceeded = false
+                        modelImportResult = "模型导入失败：${result.message}"
+                        Toast.makeText(this, "模型导入失败", Toast.LENGTH_LONG).show()
+                    }
                 }
                 updateStatus()
             }
         }
     }
 
+    private fun showModelImportProgress(progress: ModelImportProgress) {
+        if (!modelImporting) return
+        val percent = progress.percent
+        if (progress.complete) {
+            modelImportProgress.isIndeterminate = true
+            modelStatus.text = "文件读取完成，正在校验 SHA-256 并激活…"
+        } else if (percent != null) {
+            modelImportProgress.isIndeterminate = false
+            modelImportProgress.progress = percent
+            modelStatus.text = "正在读取模型包 · $percent%"
+        } else {
+            modelImportProgress.isIndeterminate = true
+            modelStatus.text = "正在读取模型包 · ${progress.bytesRead / (1024 * 1024)} MB"
+        }
+    }
+
     private fun updateStatus() {
         val pack = modelPacks.activePack(selectedLanguage)
-        modelStatus.text = pack?.let {
-            "${selectedLanguage.label()}模型已就绪 · ${it.manifest.version}"
-        } ?: "尚未安装${selectedLanguage.label()}完整模型包"
+        if (!modelImporting) {
+            modelStatus.text = modelImportResult ?: pack?.let {
+                "${selectedLanguage.label()}模型已就绪 ✓ · ${it.manifest.version}"
+            } ?: "尚未安装${selectedLanguage.label()}完整模型包"
+            modelStatus.setTextColor(
+                when {
+                    modelImportSucceeded -> 0xFF168548.toInt()
+                    modelImportResult != null -> 0xFFC62828.toInt()
+                    pack != null -> 0xFF168548.toInt()
+                    else -> 0xFF575B66.toInt()
+                }
+            )
+        }
 
         val overlay = Settings.canDrawOverlays(this)
         val audio = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -146,11 +220,17 @@ class MainActivity : AppCompatActivity() {
             append(" · ")
             append(if (audio) "麦克风回退可用" else "麦克风回退未授权")
         }
-        startButton.isEnabled = overlay && audio && pack != null
+        modelImportButton.isEnabled = !modelImporting
+        modelImportButton.alpha = if (modelImporting) 0.45f else 1f
+        startButton.isEnabled = !modelImporting && overlay && audio && pack != null
         startButton.alpha = if (startButton.isEnabled) 1f else 0.45f
     }
 
     private fun startSubtitles() {
+        if (modelImporting) {
+            modelStatus.text = "模型仍在导入，请等待成功提示"
+            return
+        }
         if (!Settings.canDrawOverlays(this)) {
             openOverlaySettings()
             return
@@ -217,5 +297,6 @@ class MainActivity : AppCompatActivity() {
         SourceLanguage.JAPANESE -> "日语"
         SourceLanguage.ENGLISH -> "英语"
     }
+    private fun appVersionName(): String = packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
     private fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
 }
