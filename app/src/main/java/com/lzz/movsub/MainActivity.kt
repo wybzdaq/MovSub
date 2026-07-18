@@ -29,7 +29,7 @@ import java.util.concurrent.Executors
 class MainActivity : AppCompatActivity() {
     private val modelPacks by lazy { ModelPackManager(this) }
     private val ioExecutor = Executors.newSingleThreadExecutor()
-    private var selectedLanguage = SourceLanguage.JAPANESE
+    private var selectedLanguage = SourceLanguage.AUTO
     private lateinit var permissionStatus: TextView
     private lateinit var modelStatus: TextView
     private lateinit var startButton: Button
@@ -85,12 +85,18 @@ class MainActivity : AppCompatActivity() {
         modelStatus = label("检查模型包…", 14f, 0xFF575B66.toInt())
         val languageGroup = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
-            val japanese = radio("日语 → 中文", true)
+            val automatic = radio("日英自动", true)
+            val japanese = radio("日 → 中", false)
             val english = radio("英语 → 中文", false)
+            addView(automatic, LinearLayout.LayoutParams(0, dp(46), 1f))
             addView(japanese, LinearLayout.LayoutParams(0, dp(46), 1f))
             addView(english, LinearLayout.LayoutParams(0, dp(46), 1f))
             setOnCheckedChangeListener { _, checked ->
-                selectedLanguage = if (checked == japanese.id) SourceLanguage.JAPANESE else SourceLanguage.ENGLISH
+                selectedLanguage = when (checked) {
+                    automatic.id -> SourceLanguage.AUTO
+                    japanese.id -> SourceLanguage.JAPANESE
+                    else -> SourceLanguage.ENGLISH
+                }
                 updateStatus()
             }
         }
@@ -140,13 +146,20 @@ class MainActivity : AppCompatActivity() {
             append(" · ")
             append(if (audio) "麦克风回退可用" else "麦克风回退未授权")
         }
-        startButton.isEnabled = overlay && pack != null
+        startButton.isEnabled = overlay && audio && pack != null
         startButton.alpha = if (startButton.isEnabled) 1f else 0.45f
     }
 
     private fun startSubtitles() {
         if (!Settings.canDrawOverlays(this)) {
             openOverlaySettings()
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            permissionStatus.text = "请先授予录音权限，系统内音采集也需要此权限"
+            requestPermissions()
             return
         }
         if (modelPacks.activePack(selectedLanguage) == null) {
@@ -199,6 +212,10 @@ class MainActivity : AppCompatActivity() {
         setColor(color); cornerRadius = radius; if (stroke != null) setStroke(dp(1), stroke)
     }
 
-    private fun SourceLanguage.label() = if (this == SourceLanguage.JAPANESE) "日语" else "英语"
+    private fun SourceLanguage.label() = when (this) {
+        SourceLanguage.AUTO -> "日英自动"
+        SourceLanguage.JAPANESE -> "日语"
+        SourceLanguage.ENGLISH -> "英语"
+    }
     private fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
 }

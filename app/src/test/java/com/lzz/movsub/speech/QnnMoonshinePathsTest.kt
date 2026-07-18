@@ -17,18 +17,19 @@ class QnnMoonshinePathsTest {
     val temporaryFolder = TemporaryFolder()
 
     @Test
-    fun `resolves model files and writable qnn cache inside installed pack`() {
+    fun `resolves model files and writable qnn cache outside installed pack`() {
         val root = temporaryFolder.newFolder("ja-pack")
+        val cacheRoot = temporaryFolder.newFolder("qnn-cache")
         val pack = InstalledModelPack(root, manifest())
 
-        val paths = QnnMoonshinePaths.from(pack)
+        val paths = QnnMoonshinePaths.from(pack, cacheRoot)
 
         assertEquals(root.resolve("asr/libencoder.so").canonicalFile, paths.encoder)
         assertEquals(root.resolve("asr/libdecoder.so").canonicalFile, paths.decoder)
         assertEquals(root.resolve("asr/tokens.txt").canonicalFile, paths.tokens)
-        assertEquals(root.resolve("qnn-cache/encoder.bin").canonicalFile, paths.encoderContext)
-        assertEquals(root.resolve("qnn-cache/decoder.bin").canonicalFile, paths.decoderContext)
-        assertTrue(root.resolve("qnn-cache").isDirectory)
+        assertEquals(cacheRoot.resolve("${root.name}/encoder.bin").canonicalFile, paths.encoderContext)
+        assertEquals(cacheRoot.resolve("${root.name}/decoder.bin").canonicalFile, paths.decoderContext)
+        assertTrue(cacheRoot.resolve(root.name).isDirectory)
     }
 
     private fun manifest(): ModelPackManifest = ModelPackManifest(

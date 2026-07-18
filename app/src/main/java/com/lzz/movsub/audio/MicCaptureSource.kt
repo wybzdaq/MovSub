@@ -1,12 +1,17 @@
 package com.lzz.movsub.audio
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.util.Log
+import androidx.core.content.ContextCompat
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MicCaptureSource(
+    private val context: Context,
     override val sampleRate: Int = DEFAULT_SAMPLE_RATE,
     override val channelCount: Int = DEFAULT_CHANNEL_COUNT
 ) : AudioCaptureSource {
@@ -17,6 +22,11 @@ class MicCaptureSource(
     private val running = AtomicBoolean(false)
 
     override fun start(onFrame: (PcmAudioFrame) -> Unit) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            throw SecurityException("麦克风权限未授予")
+        }
         if (running.getAndSet(true)) return
 
         val channelMask = AudioFormat.CHANNEL_IN_MONO

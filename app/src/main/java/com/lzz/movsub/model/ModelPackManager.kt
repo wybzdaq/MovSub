@@ -15,5 +15,10 @@ class ModelPackManager(context: Context) {
         return input.use(installer::install)
     }
 
-    fun activePack(language: SourceLanguage): InstalledModelPack? = installer.activePack(language)
+    fun activePack(language: SourceLanguage): InstalledModelPack? {
+        installer.activePack(language)?.let { return it }
+        if (language == SourceLanguage.AUTO) return null
+        return installer.activePack(SourceLanguage.AUTO)
+            ?.takeIf { it.manifest.asr.engine == ModelPackManifest.ASR_ENGINE_SENSE_VOICE }
+    }
 }

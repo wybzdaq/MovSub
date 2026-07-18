@@ -20,11 +20,24 @@ data class ModelFileDigest(
 
 data class AsrModelManifest(
     val engine: String,
-    val encoder: String,
-    val decoder: String,
+    val encoder: String? = null,
+    val decoder: String? = null,
+    val model: String? = null,
+    val contextBinary: String? = null,
     val tokens: String,
     val maxWindowMs: Int
-)
+) {
+    val requiredPaths: Set<String>
+        get() = when (engine) {
+            ModelPackManifest.ASR_ENGINE_MOONSHINE -> setOf(
+                requireNotNull(encoder),
+                requireNotNull(decoder),
+                tokens
+            )
+            ModelPackManifest.ASR_ENGINE_SENSE_VOICE -> setOf(requireNotNull(model ?: contextBinary), tokens)
+            else -> emptySet()
+        }
+}
 
 data class TranslationModelManifest(
     val engine: String,
@@ -45,10 +58,7 @@ data class ModelPackManifest(
     val files: Map<String, ModelFileDigest>
 ) {
     val requiredPaths: Set<String>
-        get() = setOf(
-            asr.encoder,
-            asr.decoder,
-            asr.tokens,
+        get() = asr.requiredPaths + setOf(
             translation.encoder,
             translation.decoder,
             translation.cacheInitializer,
@@ -60,7 +70,22 @@ data class ModelPackManifest(
         requireValid(schemaVersion == SCHEMA_VERSION) { "Unsupported schemaVersion: $schemaVersion" }
         requireValid(PACK_ID.matches(packId)) { "Invalid packId: $packId" }
         requireValid(version.isNotBlank()) { "version is required" }
-        requireValid(asr.engine == ASR_ENGINE) { "Unsupported ASR engine: ${asr.engine}" }
+        requireValid(asr.engine in SUPPORTED_ASR_ENGINES) { "Unsupported ASR engine: ${asr.engine}" }
+        when (asr.engine) {
+            ASR_ENGINE_MOONSHINE -> {
+                requireValid(language != SourceLanguage.AUTO) {
+                    "Moonshine model packs must declare ja or en because Moonshine cannot detect language"
+                }
+                requireValid(!asr.encoder.isNullOrBlank() && !asr.decoder.isNullOrBlank()) {
+                    "Moonshine encoder and decoder are required"
+                }
+            }
+            ASR_ENGINE_SENSE_VOICE -> requireValid(
+                listOf(asr.model, asr.contextBinary).count { !it.isNullOrBlank() } == 1
+            ) {
+                "SenseVoice requires exactly one compiler model or precompiled context binary"
+            }
+        }
         requireValid(translation.engine == TRANSLATION_ENGINE) {
             "Unsupported translation engine: ${translation.engine}"
         }
@@ -87,8 +112,11 @@ data class ModelPackManifest(
 
     companion object {
         const val SCHEMA_VERSION = 1
-        const val ASR_ENGINE = "sherpa-onnx-qnn-moonshine"
+        const val ASR_ENGINE_MOONSHINE = "sherpa-onnx-qnn-moonshine"
+        const val ASR_ENGINE_SENSE_VOICE = "sherpa-onnx-qnn-sense-voice"
+        const val ASR_ENGINE = ASR_ENGINE_MOONSHINE
         const val TRANSLATION_ENGINE = "nllb-onnx"
+        val SUPPORTED_ASR_ENGINES = setOf(ASR_ENGINE_MOONSHINE, ASR_ENGINE_SENSE_VOICE)
 
         private val PACK_ID = Regex("[a-z0-9][a-z0-9._-]{2,63}")
         private val SHA256 = Regex("[0-9a-f]{64}")
@@ -107,8 +135,10 @@ data class ModelPackManifest(
                     version = root.requiredString("version"),
                     asr = AsrModelManifest(
                         engine = asrJson.requiredString("engine"),
-                        encoder = asrJson.requiredString("encoder"),
-                        decoder = asrJson.requiredString("decoder"),
+                        encoder = asrJson.optionalString("encoder"),
+                        decoder = asrJson.optionalString("decoder"),
+                        model = asrJson.optionalString("model"),
+                        contextBinary = asrJson.optionalString("contextBinary"),
                         tokens = asrJson.requiredString("tokens"),
                         maxWindowMs = asrJson.requiredInt("maxWindowMs")
                     ),
@@ -179,7 +209,14 @@ private fun JsonElement.asObject(name: String): JsonObject =
 private fun JsonObject.requiredString(name: String): String =
     runCatching { requiredElement(name).jsonPrimitive.content }
         .getOrElse { throw ModelPackValidationException("Field must be a string: $name", it) }
-        .also { requireValid(it.isNotBlank()) { "Field is blank: $name" } }
+    .also { requireValid(it.isNotBlank()) { "Field is blank: $name" } }
+
+private fun JsonObject.optionalString(name: String): String? =
+    get(name)?.let { element ->
+        runCatching { element.jsonPrimitive.content }
+            .getOrElse { throw ModelPackValidationException("Field must be a string: $name", it) }
+            .also { requireValid(it.isNotBlank()) { "Field is blank: $name" } }
+    }
 
 private fun JsonObject.requiredInt(name: String): Int =
     runCatching { requiredElement(name).jsonPrimitive.content.toInt() }

@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet("ja", "en")]
+    [ValidateSet("auto", "ja", "en")]
     [string]$Language,
 
     [Parameter(Mandatory = $true)]
@@ -24,15 +24,39 @@ $asrRoot = (Resolve-Path -LiteralPath $AsrDirectory).Path
 $translationRoot = (Resolve-Path -LiteralPath $TranslationDirectory).Path
 $outputPath = [System.IO.Path]::GetFullPath($OutputZip)
 
-$inputs = [ordered]@{
-    "asr/libencoder.so" = Join-Path $asrRoot "libencoder.so"
-    "asr/libdecoder.so" = Join-Path $asrRoot "libdecoder.so"
-    "asr/tokens.txt" = Join-Path $asrRoot "tokens.txt"
+$asrInputs = if ($Language -eq "auto") {
+    if (Test-Path -LiteralPath (Join-Path $asrRoot "model.bin") -PathType Leaf) {
+        [ordered]@{
+            "asr/model.bin" = Join-Path $asrRoot "model.bin"
+            "asr/tokens.txt" = Join-Path $asrRoot "tokens.txt"
+        }
+    } else {
+        [ordered]@{
+            "asr/libmodel.so" = Join-Path $asrRoot "libmodel.so"
+            "asr/tokens.txt" = Join-Path $asrRoot "tokens.txt"
+        }
+    }
+} else {
+    [ordered]@{
+        "asr/libencoder.so" = Join-Path $asrRoot "libencoder.so"
+        "asr/libdecoder.so" = Join-Path $asrRoot "libdecoder.so"
+        "asr/tokens.txt" = Join-Path $asrRoot "tokens.txt"
+    }
+}
+
+$inputs = [ordered]@{}
+foreach ($entry in $asrInputs.GetEnumerator()) {
+    $inputs[$entry.Key] = $entry.Value
+}
+$translationInputs = [ordered]@{
     "translation/encoder.onnx" = Join-Path $translationRoot "NLLB_encoder.onnx"
     "translation/decoder.onnx" = Join-Path $translationRoot "NLLB_decoder.onnx"
     "translation/cache_initializer.onnx" = Join-Path $translationRoot "NLLB_cache_initializer.onnx"
     "translation/embed_and_lm_head.onnx" = Join-Path $translationRoot "NLLB_embed_and_lm_head.onnx"
     "translation/sentencepiece_bpe.model" = Join-Path $translationRoot "sentencepiece_bpe.model"
+}
+foreach ($entry in $translationInputs.GetEnumerator()) {
+    $inputs[$entry.Key] = $entry.Value
 }
 
 foreach ($source in $inputs.Values) {
@@ -62,12 +86,26 @@ try {
         packId = "movsub-$Language-offline"
         language = $Language
         version = $Version
-        asr = [ordered]@{
-            engine = "sherpa-onnx-qnn-moonshine"
-            encoder = "asr/libencoder.so"
-            decoder = "asr/libdecoder.so"
-            tokens = "asr/tokens.txt"
-            maxWindowMs = $MaxWindowMs
+        asr = if ($Language -eq "auto") {
+            $senseVoice = [ordered]@{
+                engine = "sherpa-onnx-qnn-sense-voice"
+                tokens = "asr/tokens.txt"
+                maxWindowMs = $MaxWindowMs
+            }
+            if ($asrInputs.Contains("asr/model.bin")) {
+                $senseVoice.contextBinary = "asr/model.bin"
+            } else {
+                $senseVoice.model = "asr/libmodel.so"
+            }
+            $senseVoice
+        } else {
+            [ordered]@{
+                engine = "sherpa-onnx-qnn-moonshine"
+                encoder = "asr/libencoder.so"
+                decoder = "asr/libdecoder.so"
+                tokens = "asr/tokens.txt"
+                maxWindowMs = $MaxWindowMs
+            }
         }
         translation = [ordered]@{
             engine = "nllb-onnx"

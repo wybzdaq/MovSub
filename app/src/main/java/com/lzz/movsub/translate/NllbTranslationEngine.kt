@@ -11,7 +11,6 @@ import nie.translator.rtranslator.voice_translation.neural_networks.translation.
 import java.nio.ByteBuffer
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
-import java.util.LinkedHashMap
 
 data class OfflineTranslationResult(
     val source: String,
@@ -20,6 +19,14 @@ data class OfflineTranslationResult(
     val inferenceMs: Long,
     val cached: Boolean
 )
+
+object NllbLanguageCodes {
+    fun forSource(language: SourceLanguage): String = when (language) {
+        SourceLanguage.JAPANESE -> "jpn_Jpan"
+        SourceLanguage.ENGLISH -> "eng_Latn"
+        SourceLanguage.AUTO -> throw IllegalArgumentException("A detected source language is required")
+    }
+}
 
 class TranslationMemory(private val capacity: Int = 128) {
     private val values = object : LinkedHashMap<String, String>(capacity, 0.75f, true) {
@@ -36,7 +43,7 @@ class TranslationMemory(private val capacity: Int = 128) {
 }
 
 class NllbTranslationEngine private constructor(
-    private val language: SourceLanguage,
+    private val defaultLanguage: SourceLanguage,
     private val environment: OrtEnvironment,
     private val tokenizer: Tokenizer,
     private val encoder: OrtSession,
@@ -45,25 +52,28 @@ class NllbTranslationEngine private constructor(
     private val embedAndLmHead: OrtSession,
     private val memory: TranslationMemory
 ) : AutoCloseable {
-    fun translate(text: String): OfflineTranslationResult {
+    fun translate(
+        text: String,
+        sourceLanguage: SourceLanguage = defaultLanguage
+    ): OfflineTranslationResult {
         val normalized = text.trim()
-        if (normalized.isEmpty()) return OfflineTranslationResult(text, "", language, 0, false)
-        memory.get(language, normalized)?.let {
-            return OfflineTranslationResult(text, it, language, 0, true)
+        if (normalized.isEmpty()) return OfflineTranslationResult(text, "", sourceLanguage, 0, false)
+        memory.get(sourceLanguage, normalized)?.let {
+            return OfflineTranslationResult(text, it, sourceLanguage, 0, true)
         }
 
         val startedAt = System.nanoTime()
-        val sourceCode = if (language == SourceLanguage.JAPANESE) "jpn_Jpan" else "eng_Latn"
+        val sourceCode = NllbLanguageCodes.forSource(sourceLanguage)
         val targetCode = "zho_Hans"
         val input = tokenizer.tokenize(sourceCode, targetCode, normalized)
         require(input.inputIDs.size <= MAX_INPUT_TOKENS) { "Translation input is too long" }
         val outputIds = decode(input.inputIDs, input.attentionMask, targetCode)
         val translated = tokenizer.decode(outputIds.toIntArray()).trim()
-        memory.put(language, normalized, translated)
+        memory.put(sourceLanguage, normalized, translated)
         return OfflineTranslationResult(
             source = text,
             translated = translated,
-            language = language,
+            language = sourceLanguage,
             inferenceMs = (System.nanoTime() - startedAt) / 1_000_000L,
             cached = false
         )
@@ -221,7 +231,7 @@ class NllbTranslationEngine private constructor(
                 return options.use { environment.createSession(pack.file(path).absolutePath, it) }
             }
             return NllbTranslationEngine(
-                language = pack.manifest.language,
+                defaultLanguage = pack.manifest.language,
                 environment = environment,
                 tokenizer = Tokenizer(pack.file(model.tokenizer).absolutePath, Tokenizer.NLLB),
                 encoder = session(model.encoder),

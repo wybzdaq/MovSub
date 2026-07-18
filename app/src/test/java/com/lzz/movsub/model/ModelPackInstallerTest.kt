@@ -60,6 +60,20 @@ class ModelPackInstallerTest {
         assertFalse(outside.exists())
     }
 
+    @Test
+    fun reopeningAnInstalledPackUsesTrustedSizesInsteadOfRehashingGigabyteModels() {
+        val root = temporaryFolder.newFolder("packs")
+        val installer = ModelPackInstaller(root)
+        val installed = installer.install(ByteArrayInputStream(packZip("movsub-ja-v1", "1.0.0")))
+            as ModelInstallResult.Success
+        val tokens = installed.pack.file("asr/tokens.txt")
+        tokens.writeBytes("sekont".toByteArray()) // same length; install-time digest remains authoritative
+
+        val reopened = ModelPackInstaller(root).activePack(SourceLanguage.JAPANESE)
+
+        assertNotNull(reopened)
+    }
+
     private fun packZip(packId: String, version: String, corruptDigest: Boolean = false): ByteArray {
         val digests = MODEL_FILES.mapValues { (_, bytes) -> sha256(bytes) }.toMutableMap()
         if (corruptDigest) digests["asr/tokens.txt"] = "0".repeat(64)

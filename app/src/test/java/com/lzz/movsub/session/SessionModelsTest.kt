@@ -10,12 +10,14 @@ class SessionModelsTest {
     fun sourceLanguagesUseStableModelPackCodes() {
         assertEquals("ja", SourceLanguage.JAPANESE.code)
         assertEquals("en", SourceLanguage.ENGLISH.code)
+        assertEquals("auto", SourceLanguage.AUTO.code)
         assertEquals(SourceLanguage.JAPANESE, SourceLanguage.fromCode("JA"))
+        assertEquals(SourceLanguage.AUTO, SourceLanguage.fromCode("AUTO"))
     }
 
     @Test(expected = IllegalArgumentException::class)
     fun unsupportedLanguageCodeIsRejected() {
-        SourceLanguage.fromCode("auto")
+        SourceLanguage.fromCode("fr")
     }
 
     @Test

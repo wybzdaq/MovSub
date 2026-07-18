@@ -1,5 +1,6 @@
 package com.lzz.movsub.speech
 
+import android.os.Build
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineMoonshineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
@@ -19,11 +20,11 @@ data class QnnMoonshinePaths(
     val decoderContext: File
 ) {
     companion object {
-        fun from(pack: InstalledModelPack): QnnMoonshinePaths {
-            val cache = File(pack.root, "qnn-cache").canonicalFile.apply { mkdirs() }
+        fun from(pack: InstalledModelPack, cacheRoot: File): QnnMoonshinePaths {
+            val cache = File(cacheRoot, pack.root.name).canonicalFile.apply { mkdirs() }
             return QnnMoonshinePaths(
-                encoder = pack.file(pack.manifest.asr.encoder).canonicalFile,
-                decoder = pack.file(pack.manifest.asr.decoder).canonicalFile,
+                encoder = pack.file(requireNotNull(pack.manifest.asr.encoder)).canonicalFile,
+                decoder = pack.file(requireNotNull(pack.manifest.asr.decoder)).canonicalFile,
                 tokens = pack.file(pack.manifest.asr.tokens).canonicalFile,
                 encoderContext = File(cache, "encoder.bin").canonicalFile,
                 decoderContext = File(cache, "decoder.bin").canonicalFile
@@ -72,9 +73,14 @@ class SherpaQnnMoonshineEngine private constructor(
     }
 
     companion object {
-        fun create(nativeLibraryDir: File, pack: InstalledModelPack): SherpaQnnMoonshineEngine {
+        fun create(
+            nativeLibraryDir: File,
+            cacheRoot: File,
+            pack: InstalledModelPack
+        ): SherpaQnnMoonshineEngine {
             require(pack.manifest.asr.engine == ModelPackManifest.ASR_ENGINE)
-            val paths = QnnMoonshinePaths.from(pack)
+            QnnDeviceCompatibility.requireSupportedSoc(Build.SOC_MODEL)
+            val paths = QnnMoonshinePaths.from(pack, cacheRoot)
             listOf(paths.encoder, paths.decoder, paths.tokens).forEach { file ->
                 require(file.isFile && file.length() > 0L) { "Missing ASR model file: ${file.name}" }
             }

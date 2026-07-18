@@ -35,7 +35,8 @@ import com.lzz.movsub.audio.PlaybackCaptureSource
 import com.lzz.movsub.audio.RollingAudioWindow
 import com.lzz.movsub.model.ModelPackManager
 import com.lzz.movsub.session.SourceLanguage
-import com.lzz.movsub.speech.SherpaQnnMoonshineEngine
+import com.lzz.movsub.speech.SpeechRecognitionEngine
+import com.lzz.movsub.speech.SpeechRecognitionEngineFactory
 import com.lzz.movsub.speech.StabilizedTranscript
 import com.lzz.movsub.speech.TranscriptStabilizer
 import com.lzz.movsub.translate.NllbTranslationEngine
@@ -52,16 +53,16 @@ class FloatingSubtitleService : Service() {
     private val translationExecutor = Executors.newSingleThreadExecutor { Thread(it, "MovSub-NLLB") }
     private val latestAudio = AtomicReference<com.lzz.movsub.audio.AudioSnapshot?>()
     private val asrScheduled = AtomicBoolean(false)
-    private val latestTranslation = AtomicReference<Pair<String, Long>?>(null)
+    private val latestTranslation = AtomicReference<TranslationRequest?>(null)
     private val translationScheduled = AtomicBoolean(false)
     private val stabilizer = TranscriptStabilizer()
 
     private var projection: MediaProjection? = null
     private var capture: AudioCaptureSource? = null
-    private var recognizer: SherpaQnnMoonshineEngine? = null
+    private var recognizer: SpeechRecognitionEngine? = null
     private var translator: NllbTranslationEngine? = null
     private var audioWindow = RollingAudioWindow()
-    private var language = SourceLanguage.JAPANESE
+    private var language = SourceLanguage.AUTO
     @Volatile private var paused = false
     private var micConfirmationUntil = 0L
     private val projectionCallback = object : MediaProjection.Callback() {
@@ -96,8 +97,8 @@ class FloatingSubtitleService : Service() {
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
         val data = intent.parcelableIntent(EXTRA_DATA)
         language = runCatching {
-            SourceLanguage.fromCode(intent?.getStringExtra(EXTRA_LANGUAGE) ?: "ja")
-        }.getOrDefault(SourceLanguage.JAPANESE)
+            SourceLanguage.fromCode(intent?.getStringExtra(EXTRA_LANGUAGE) ?: "auto")
+        }.getOrDefault(SourceLanguage.AUTO)
         if (resultCode == 0 || data == null) {
             stopSelf()
             return START_NOT_STICKY
@@ -123,9 +124,11 @@ class FloatingSubtitleService : Service() {
                 return@execute
             }
             runCatching {
-                recognizer = SherpaQnnMoonshineEngine.create(
+                recognizer = SpeechRecognitionEngineFactory.create(
                     File(applicationInfo.nativeLibraryDir),
-                    pack
+                    File(codeCacheDir, "qnn-contexts"),
+                    pack,
+                    selected
                 )
                 translator = NllbTranslationEngine.create(pack)
             }.onSuccess {
@@ -134,7 +137,7 @@ class FloatingSubtitleService : Service() {
                 audioWindow = RollingAudioWindow(windowMs = pack.manifest.asr.maxWindowMs)
                 paused = false
                 uiExecutor.execute {
-                    languageButton.text = if (language == SourceLanguage.JAPANESE) "日 → 中" else "英 → 中"
+                    languageButton.text = language.shortLabel()
                 }
                 updateStatus("内录识别中")
                 startPlaybackCapture()
@@ -144,11 +147,11 @@ class FloatingSubtitleService : Service() {
 
     private fun startPlaybackCapture() {
         val currentProjection = projection ?: return
-        replaceCapture(PlaybackCaptureSource(currentProjection), "内录识别中")
+        replaceCapture(PlaybackCaptureSource(this, currentProjection), "内录识别中")
     }
 
     private fun startMicCapture() {
-        replaceCapture(MicCaptureSource(), "麦克风识别中")
+        replaceCapture(MicCaptureSource(this), "麦克风识别中")
     }
 
     private fun replaceCapture(source: AudioCaptureSource, readyText: String) {
@@ -182,7 +185,10 @@ class FloatingSubtitleService : Service() {
                         is StabilizedTranscript.Partial -> updateOriginal(stable.text)
                         is StabilizedTranscript.Stable -> {
                             updateOriginal(stable.text)
-                            latestTranslation.set(stable.text to stable.stableAtMs)
+                            latestTranslation.set(
+                                TranslationRequest(stable.text, stable.stableAtMs, result.language)
+                            )
+                            updateStatus("${result.language.displayName}识别中")
                             scheduleTranslation()
                         }
                         StabilizedTranscript.Ignored -> Unit
@@ -203,7 +209,7 @@ class FloatingSubtitleService : Service() {
             try {
                 while (!paused) {
                     val request = latestTranslation.getAndSet(null) ?: break
-                    val result = translator?.translate(request.first) ?: break
+                    val result = translator?.translate(request.text, request.language) ?: break
                     uiExecutor.execute { translatedText.text = result.translated }
                 }
             } catch (error: Exception) {
@@ -216,7 +222,7 @@ class FloatingSubtitleService : Service() {
     }
 
     private fun showWindows() {
-        originalText = textView("等待日语语音…", 14f, 0xFFD7D7D7.toInt())
+        originalText = textView("等待日语 / 英语语音…", 14f, 0xFFD7D7D7.toInt())
         translatedText = textView("字幕将在这里显示", 20f, Color.WHITE).apply {
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         }
@@ -243,7 +249,7 @@ class FloatingSubtitleService : Service() {
         })
 
         statusText = textView("准备中", 12f, Color.WHITE)
-        languageButton = capsuleButton("日 → 中") { switchLanguage() }
+        languageButton = capsuleButton(language.shortLabel()) { switchLanguage() }
         pauseButton = capsuleButton("暂停") { togglePause() }
         micButton = capsuleButton("麦克风") { confirmMicrophone() }
         val close = capsuleButton("×") { stopSelf() }
@@ -275,7 +281,11 @@ class FloatingSubtitleService : Service() {
     }
 
     private fun switchLanguage() {
-        val next = if (language == SourceLanguage.JAPANESE) SourceLanguage.ENGLISH else SourceLanguage.JAPANESE
+        val next = when (language) {
+            SourceLanguage.AUTO -> SourceLanguage.JAPANESE
+            SourceLanguage.JAPANESE -> SourceLanguage.ENGLISH
+            SourceLanguage.ENGLISH -> SourceLanguage.AUTO
+        }
         capture?.stop()
         capture = null
         initializeSession(next)
@@ -415,7 +425,7 @@ class FloatingSubtitleService : Service() {
         private const val EXTRA_DATA = "projection_data"
         private const val EXTRA_LANGUAGE = "language"
 
-        fun start(context: Context, resultCode: Int, data: Intent, language: SourceLanguage = SourceLanguage.JAPANESE) {
+        fun start(context: Context, resultCode: Int, data: Intent, language: SourceLanguage = SourceLanguage.AUTO) {
             ContextCompat.startForegroundService(context, Intent(context, FloatingSubtitleService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_RESULT_CODE, resultCode)
@@ -440,4 +450,20 @@ private fun Intent?.parcelableIntent(key: String): Intent? {
 }
 
 private val SourceLanguage.displayName: String
-    get() = if (this == SourceLanguage.JAPANESE) "日语" else "英语"
+    get() = when (this) {
+        SourceLanguage.AUTO -> "日英自动"
+        SourceLanguage.JAPANESE -> "日语"
+        SourceLanguage.ENGLISH -> "英语"
+    }
+
+private fun SourceLanguage.shortLabel(): String = when (this) {
+    SourceLanguage.AUTO -> "日/英自动"
+    SourceLanguage.JAPANESE -> "日 → 中"
+    SourceLanguage.ENGLISH -> "英 → 中"
+}
+
+private data class TranslationRequest(
+    val text: String,
+    val stableAtMs: Long,
+    val language: SourceLanguage
+)

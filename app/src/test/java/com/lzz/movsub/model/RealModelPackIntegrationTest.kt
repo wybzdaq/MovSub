@@ -1,6 +1,5 @@
 package com.lzz.movsub.model
 
-import com.lzz.movsub.session.SourceLanguage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -23,10 +22,11 @@ class RealModelPackIntegrationTest {
             val installer = ModelPackInstaller(installationRoot)
             val result = modelPack.inputStream().use(installer::install)
             assertTrue(result is ModelInstallResult.Success)
+            val installed = result as ModelInstallResult.Success
 
-            val active = installer.activePack(SourceLanguage.JAPANESE)
-            assertEquals(SourceLanguage.JAPANESE, active?.manifest?.language)
-            assertEquals(8, active?.manifest?.files?.size)
+            val active = installer.activePack(installed.pack.manifest.language)
+            assertEquals(installed.pack.manifest.language, active?.manifest?.language)
+            assertEquals(installed.pack.manifest.files.size, active?.manifest?.files?.size)
         } finally {
             installationRoot.deleteRecursively()
         }

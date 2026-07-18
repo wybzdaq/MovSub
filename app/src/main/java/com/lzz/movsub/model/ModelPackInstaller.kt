@@ -67,9 +67,25 @@ class ModelPackInstaller(
                 File(directoryCanonical, MANIFEST_NAME).readText(Charsets.UTF_8)
             )
             if (manifest.language != language) return null
-            verifyFiles(directoryCanonical, manifest)
+            verifyInstalledFilesFast(directoryCanonical, manifest)
             InstalledModelPack(directoryCanonical, manifest)
         }.getOrNull()
+    }
+
+    private fun verifyInstalledFilesFast(root: File, manifest: ModelPackManifest) {
+        manifest.files.forEach { (relativePath, expected) ->
+            val file = File(root, ZipEntryValidator.validate(relativePath))
+            requirePack(file.isFile) { "Missing model file: $relativePath" }
+            requirePack(file.length() == expected.sizeBytes) { "Size mismatch: $relativePath" }
+        }
+
+        val allowed = manifest.files.keys + MANIFEST_NAME + NOTICE_NAME
+        root.walkTopDown()
+            .filter(File::isFile)
+            .map { it.relativeTo(root).invariantSeparatorsPath }
+            .forEach { relativePath ->
+                requirePack(relativePath in allowed) { "Unexpected file in model pack: $relativePath" }
+            }
     }
 
     private fun extract(input: InputStream, staging: File) {

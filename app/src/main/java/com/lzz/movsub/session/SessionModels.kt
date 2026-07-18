@@ -1,6 +1,7 @@
 package com.lzz.movsub.session
 
 enum class SourceLanguage(val code: String) {
+    AUTO("auto"),
     JAPANESE("ja"),
     ENGLISH("en");
 
