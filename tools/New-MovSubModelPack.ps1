@@ -90,7 +90,48 @@ try {
     if (Test-Path -LiteralPath $outputPath) {
         throw "Output already exists: $outputPath"
     }
-    Compress-Archive -Path (Join-Path $staging "*") -DestinationPath $outputPath -CompressionLevel Optimal
+    Add-Type -AssemblyName System.IO.Compression
+    $outputStream = [System.IO.File]::Open(
+        $outputPath,
+        [System.IO.FileMode]::CreateNew,
+        [System.IO.FileAccess]::Write,
+        [System.IO.FileShare]::None
+    )
+    try {
+        $archive = [System.IO.Compression.ZipArchive]::new(
+            $outputStream,
+            [System.IO.Compression.ZipArchiveMode]::Create,
+            $false
+        )
+        try {
+            $zipSources = [ordered]@{ "manifest.json" = Join-Path $staging "manifest.json" }
+            foreach ($entry in $inputs.GetEnumerator()) {
+                $zipSources[$entry.Key] = Join-Path $staging ($entry.Key.Replace("/", [System.IO.Path]::DirectorySeparatorChar))
+            }
+            foreach ($entry in $zipSources.GetEnumerator()) {
+                $zipEntry = $archive.CreateEntry(
+                    $entry.Key,
+                    [System.IO.Compression.CompressionLevel]::NoCompression
+                )
+                $sourceStream = [System.IO.File]::OpenRead($entry.Value)
+                $destinationStream = $zipEntry.Open()
+                try {
+                    $sourceStream.CopyTo($destinationStream)
+                } finally {
+                    $destinationStream.Dispose()
+                    $sourceStream.Dispose()
+                }
+            }
+        } finally {
+            $archive.Dispose()
+        }
+    } catch {
+        $outputStream.Dispose()
+        Remove-Item -LiteralPath $outputPath -Force -ErrorAction SilentlyContinue
+        throw
+    } finally {
+        $outputStream.Dispose()
+    }
     Write-Host "Created MovSub model pack: $outputPath"
 } finally {
     if (Test-Path -LiteralPath $staging) {

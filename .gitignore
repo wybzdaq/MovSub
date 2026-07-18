@@ -13,3 +13,11 @@
 .externalNativeBuild
 .cxx
 local.properties
+/.codegraph/
+/.cursor/
+/.kotlin/
+/RTranslator/
+/autosub/
+/models-local/
+/sherpa-onnx-qnn-moonshine-base-ja-5s-android-aarch64/
+/sherpa-onnx-qnn-moonshine-base-ja-5s-android-aarch64.tar.bz2
