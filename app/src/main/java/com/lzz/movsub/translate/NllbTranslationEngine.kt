@@ -28,18 +28,21 @@ object NllbLanguageCodes {
     }
 }
 
-class TranslationMemory(private val capacity: Int = 128) {
+class TranslationMemory(private val capacity: Int = 512) {
     private val values = object : LinkedHashMap<String, String>(capacity, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
             size > capacity
     }
 
     @Synchronized fun get(language: SourceLanguage, text: String): String? =
-        values["${language.code}\u0000${text.trim()}"]
+        values[key(language, text)]
 
     @Synchronized fun put(language: SourceLanguage, text: String, translated: String) {
-        values["${language.code}\u0000${text.trim()}"] = translated
+        values[key(language, text)] = translated
     }
+
+    private fun key(language: SourceLanguage, text: String): String =
+        "${language.code}\u0000${text.trim().replace(Regex("\\s+"), " ")}"
 }
 
 class NllbTranslationEngine private constructor(

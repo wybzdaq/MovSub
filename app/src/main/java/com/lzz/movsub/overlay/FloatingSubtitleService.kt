@@ -191,8 +191,9 @@ class FloatingSubtitleService : Service() {
                         is StabilizedTranscript.Stable -> {
                             updateOriginal(stable.text)
                             val sourceLanguage = result.language.resolveForTranslation(stable.text)
+                            val textToTranslate = stable.text.translationSnippet()
                             latestTranslation.set(
-                                TranslationRequest(stable.text, stable.stableAtMs, sourceLanguage)
+                                TranslationRequest(textToTranslate, stable.stableAtMs, sourceLanguage)
                             )
                             uiExecutor.execute { translatedText.text = "翻译中…" }
                             updateStatus("${sourceLanguage.displayName}识别中")
@@ -466,6 +467,8 @@ private fun Intent?.parcelableIntent(key: String): Intent? {
     }
 }
 
+private const val MAX_TRANSLATION_CHARS = 80
+
 private val SourceLanguage.displayName: String
     get() = when (this) {
         SourceLanguage.AUTO -> "日英自动"
@@ -485,6 +488,18 @@ private fun SourceLanguage.resolveForTranslation(text: String): SourceLanguage {
         text.any { it in '\u3040'..'\u30ff' || it in '\u31f0'..'\u31ff' } -> SourceLanguage.JAPANESE
         text.any { it in 'A'..'Z' || it in 'a'..'z' } -> SourceLanguage.ENGLISH
         else -> SourceLanguage.JAPANESE
+    }
+}
+
+private fun String.translationSnippet(): String {
+    val normalized = trim().replace(Regex("\\s+"), " ")
+    if (normalized.length <= MAX_TRANSLATION_CHARS) return normalized
+    val tail = normalized.takeLast(MAX_TRANSLATION_CHARS)
+    val sentenceStart = tail.indexOfAny(charArrayOf('。', '！', '？', '.', '!', '?'))
+    return if (sentenceStart >= 0 && sentenceStart + 1 < tail.length) {
+        tail.substring(sentenceStart + 1).trim()
+    } else {
+        tail.trim()
     }
 }
 
