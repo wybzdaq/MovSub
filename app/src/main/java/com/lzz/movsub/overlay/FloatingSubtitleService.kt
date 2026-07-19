@@ -34,6 +34,7 @@ import com.lzz.movsub.audio.MicCaptureSource
 import com.lzz.movsub.audio.PlaybackCaptureSource
 import com.lzz.movsub.audio.RollingAudioWindow
 import com.lzz.movsub.model.ModelPackManager
+import com.lzz.movsub.session.ModelRuntimePreference
 import com.lzz.movsub.session.SourceLanguage
 import com.lzz.movsub.speech.SpeechRecognitionEngine
 import com.lzz.movsub.speech.SpeechRecognitionEngineFactory
@@ -63,6 +64,7 @@ class FloatingSubtitleService : Service() {
     private var translator: NllbTranslationEngine? = null
     private var audioWindow = RollingAudioWindow()
     private var language = SourceLanguage.AUTO
+    private var runtimePreference = ModelRuntimePreference.AUTO
     @Volatile private var paused = false
     private var micConfirmationUntil = 0L
     private val projectionCallback = object : MediaProjection.Callback() {
@@ -99,6 +101,9 @@ class FloatingSubtitleService : Service() {
         language = runCatching {
             SourceLanguage.fromCode(intent?.getStringExtra(EXTRA_LANGUAGE) ?: "auto")
         }.getOrDefault(SourceLanguage.AUTO)
+        runtimePreference = runCatching {
+            ModelRuntimePreference.valueOf(intent?.getStringExtra(EXTRA_RUNTIME) ?: ModelRuntimePreference.AUTO.name)
+        }.getOrDefault(ModelRuntimePreference.AUTO)
         if (resultCode == 0 || data == null) {
             stopSelf()
             return START_NOT_STICKY
@@ -118,9 +123,9 @@ class FloatingSubtitleService : Service() {
         updateStatus("加载 ${selected.displayName} 模型…")
         asrExecutor.execute {
             closeEngines()
-            val pack = modelPacks.activePack(selected)
+            val pack = modelPacks.activePack(selected, runtimePreference)
             if (pack == null) {
-                updateStatus("缺少 ${selected.displayName} 模型包")
+                updateStatus("缺少 ${selected.displayName} · ${runtimePreference.label()} 模型包")
                 return@execute
             }
             runCatching {
@@ -185,10 +190,12 @@ class FloatingSubtitleService : Service() {
                         is StabilizedTranscript.Partial -> updateOriginal(stable.text)
                         is StabilizedTranscript.Stable -> {
                             updateOriginal(stable.text)
+                            val sourceLanguage = result.language.resolveForTranslation(stable.text)
                             latestTranslation.set(
-                                TranslationRequest(stable.text, stable.stableAtMs, result.language)
+                                TranslationRequest(stable.text, stable.stableAtMs, sourceLanguage)
                             )
-                            updateStatus("${result.language.displayName}识别中")
+                            uiExecutor.execute { translatedText.text = "翻译中…" }
+                            updateStatus("${sourceLanguage.displayName}识别中")
                             scheduleTranslation()
                         }
                         StabilizedTranscript.Ignored -> Unit
@@ -210,7 +217,9 @@ class FloatingSubtitleService : Service() {
                 while (!paused) {
                     val request = latestTranslation.getAndSet(null) ?: break
                     val result = translator?.translate(request.text, request.language) ?: break
-                    uiExecutor.execute { translatedText.text = result.translated }
+                    uiExecutor.execute {
+                        translatedText.text = result.translated.cleanTranslatedText(request.text)
+                    }
                 }
             } catch (error: Exception) {
                 updateStatus("翻译失败：${error.message}")
@@ -424,13 +433,21 @@ class FloatingSubtitleService : Service() {
         private const val EXTRA_RESULT_CODE = "result_code"
         private const val EXTRA_DATA = "projection_data"
         private const val EXTRA_LANGUAGE = "language"
+        private const val EXTRA_RUNTIME = "runtime"
 
-        fun start(context: Context, resultCode: Int, data: Intent, language: SourceLanguage = SourceLanguage.AUTO) {
+        fun start(
+            context: Context,
+            resultCode: Int,
+            data: Intent,
+            language: SourceLanguage = SourceLanguage.AUTO,
+            runtimePreference: ModelRuntimePreference = ModelRuntimePreference.AUTO
+        ) {
             ContextCompat.startForegroundService(context, Intent(context, FloatingSubtitleService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_RESULT_CODE, resultCode)
                 putExtra(EXTRA_DATA, data)
                 putExtra(EXTRA_LANGUAGE, language.code)
+                putExtra(EXTRA_RUNTIME, runtimePreference.name)
             })
         }
 
@@ -460,6 +477,28 @@ private fun SourceLanguage.shortLabel(): String = when (this) {
     SourceLanguage.AUTO -> "日/英自动"
     SourceLanguage.JAPANESE -> "日 → 中"
     SourceLanguage.ENGLISH -> "英 → 中"
+}
+
+private fun SourceLanguage.resolveForTranslation(text: String): SourceLanguage {
+    if (this != SourceLanguage.AUTO) return this
+    return when {
+        text.any { it in '\u3040'..'\u30ff' || it in '\u31f0'..'\u31ff' } -> SourceLanguage.JAPANESE
+        text.any { it in 'A'..'Z' || it in 'a'..'z' } -> SourceLanguage.ENGLISH
+        else -> SourceLanguage.JAPANESE
+    }
+}
+
+private fun String.cleanTranslatedText(source: String): String {
+    val value = trim()
+    if (value.isEmpty()) return "翻译失败"
+    if (value == source.trim()) return "翻译失败"
+    return value
+}
+
+private fun ModelRuntimePreference.label(): String = when (this) {
+    ModelRuntimePreference.AUTO -> "自动运行时"
+    ModelRuntimePreference.QUALCOMM_QNN -> "高通 QNN"
+    ModelRuntimePreference.CPU -> "MTK/通用 CPU"
 }
 
 private data class TranslationRequest(

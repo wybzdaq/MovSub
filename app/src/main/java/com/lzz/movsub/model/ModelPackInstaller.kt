@@ -62,13 +62,30 @@ class ModelPackInstaller(
         val directoryCanonical = directory.canonicalFile
         if (directoryCanonical.parentFile != rootCanonical || !directoryCanonical.isDirectory) return null
 
+        return readInstalledPack(directoryCanonical, language)
+    }
+
+    fun installedPacks(language: SourceLanguage): List<InstalledModelPack> {
+        val root = installedRoot().canonicalFile
+        if (!root.isDirectory) return emptyList()
+        return root.listFiles()
+            .orEmpty()
+            .filter(File::isDirectory)
+            .mapNotNull { directory ->
+                val canonical = runCatching { directory.canonicalFile }.getOrNull() ?: return@mapNotNull null
+                if (canonical.parentFile != root) return@mapNotNull null
+                readInstalledPack(canonical, language)
+            }
+    }
+
+    private fun readInstalledPack(directory: File, language: SourceLanguage): InstalledModelPack? {
         return runCatching {
             val manifest = ModelPackManifest.parse(
-                File(directoryCanonical, MANIFEST_NAME).readText(Charsets.UTF_8)
+                File(directory, MANIFEST_NAME).readText(Charsets.UTF_8)
             )
             if (manifest.language != language) return null
-            verifyInstalledFilesFast(directoryCanonical, manifest)
-            InstalledModelPack(directoryCanonical, manifest)
+            verifyInstalledFilesFast(directory, manifest)
+            InstalledModelPack(directory, manifest)
         }.getOrNull()
     }
 

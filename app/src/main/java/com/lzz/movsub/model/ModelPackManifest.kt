@@ -24,7 +24,11 @@ data class AsrModelManifest(
     val decoder: String? = null,
     val model: String? = null,
     val contextBinary: String? = null,
-    val tokens: String,
+    val tokens: String? = null,
+    val encoderAdaptor: String? = null,
+    val llm: String? = null,
+    val embedding: String? = null,
+    val tokenizer: String? = null,
     val maxWindowMs: Int
 ) {
     val requiredPaths: Set<String>
@@ -32,9 +36,17 @@ data class AsrModelManifest(
             ModelPackManifest.ASR_ENGINE_MOONSHINE -> setOf(
                 requireNotNull(encoder),
                 requireNotNull(decoder),
-                tokens
+                requireNotNull(tokens)
             )
-            ModelPackManifest.ASR_ENGINE_SENSE_VOICE -> setOf(requireNotNull(model ?: contextBinary), tokens)
+            ModelPackManifest.ASR_ENGINE_SENSE_VOICE -> setOf(
+                requireNotNull(model ?: contextBinary),
+                requireNotNull(tokens)
+            )
+            ModelPackManifest.ASR_ENGINE_FUNASR_NANO -> setOf(
+                requireNotNull(encoderAdaptor),
+                requireNotNull(llm),
+                requireNotNull(embedding)
+            )
             else -> emptySet()
         }
 }
@@ -81,9 +93,17 @@ data class ModelPackManifest(
                 }
             }
             ASR_ENGINE_SENSE_VOICE -> requireValid(
-                listOf(asr.model, asr.contextBinary).count { !it.isNullOrBlank() } == 1
+                listOf(asr.model, asr.contextBinary).count { !it.isNullOrBlank() } == 1 && !asr.tokens.isNullOrBlank()
             ) {
-                "SenseVoice requires exactly one compiler model or precompiled context binary"
+                "SenseVoice requires exactly one compiler model or precompiled context binary and tokens"
+            }
+            ASR_ENGINE_FUNASR_NANO -> requireValid(
+                !asr.encoderAdaptor.isNullOrBlank() &&
+                    !asr.llm.isNullOrBlank() &&
+                    !asr.embedding.isNullOrBlank() &&
+                    !asr.tokenizer.isNullOrBlank()
+            ) {
+                "FunASR Nano requires encoderAdaptor, llm, embedding and tokenizer"
             }
         }
         requireValid(translation.engine == TRANSLATION_ENGINE) {
@@ -114,9 +134,10 @@ data class ModelPackManifest(
         const val SCHEMA_VERSION = 1
         const val ASR_ENGINE_MOONSHINE = "sherpa-onnx-qnn-moonshine"
         const val ASR_ENGINE_SENSE_VOICE = "sherpa-onnx-qnn-sense-voice"
+        const val ASR_ENGINE_FUNASR_NANO = "sherpa-onnx-cpu-funasr-nano"
         const val ASR_ENGINE = ASR_ENGINE_MOONSHINE
         const val TRANSLATION_ENGINE = "nllb-onnx"
-        val SUPPORTED_ASR_ENGINES = setOf(ASR_ENGINE_MOONSHINE, ASR_ENGINE_SENSE_VOICE)
+        val SUPPORTED_ASR_ENGINES = setOf(ASR_ENGINE_MOONSHINE, ASR_ENGINE_SENSE_VOICE, ASR_ENGINE_FUNASR_NANO)
 
         private val PACK_ID = Regex("[a-z0-9][a-z0-9._-]{2,63}")
         private val SHA256 = Regex("[0-9a-f]{64}")
@@ -139,7 +160,11 @@ data class ModelPackManifest(
                         decoder = asrJson.optionalString("decoder"),
                         model = asrJson.optionalString("model"),
                         contextBinary = asrJson.optionalString("contextBinary"),
-                        tokens = asrJson.requiredString("tokens"),
+                        tokens = asrJson.optionalString("tokens"),
+                        encoderAdaptor = asrJson.optionalString("encoderAdaptor"),
+                        llm = asrJson.optionalString("llm"),
+                        embedding = asrJson.optionalString("embedding"),
+                        tokenizer = asrJson.optionalString("tokenizer"),
                         maxWindowMs = asrJson.requiredInt("maxWindowMs")
                     ),
                     translation = TranslationModelManifest(

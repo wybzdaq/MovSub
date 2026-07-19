@@ -25,7 +25,7 @@ data class QnnMoonshinePaths(
             return QnnMoonshinePaths(
                 encoder = pack.file(requireNotNull(pack.manifest.asr.encoder)).canonicalFile,
                 decoder = pack.file(requireNotNull(pack.manifest.asr.decoder)).canonicalFile,
-                tokens = pack.file(pack.manifest.asr.tokens).canonicalFile,
+                tokens = pack.file(requireNotNull(pack.manifest.asr.tokens)).canonicalFile,
                 encoderContext = File(cache, "encoder.bin").canonicalFile,
                 decoderContext = File(cache, "decoder.bin").canonicalFile
             )

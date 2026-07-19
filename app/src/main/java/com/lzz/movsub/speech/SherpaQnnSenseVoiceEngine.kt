@@ -61,7 +61,7 @@ data class QnnSenseVoicePaths(
             }
             return QnnSenseVoicePaths(
                 model = manifest.model?.let { pack.file(it).canonicalFile },
-                tokens = pack.file(pack.manifest.asr.tokens).canonicalFile,
+                tokens = pack.file(requireNotNull(pack.manifest.asr.tokens)).canonicalFile,
                 contextBinary = manifest.contextBinary?.let { pack.file(it).canonicalFile }
                     ?: File(requireNotNull(cache), "sense-voice.bin").canonicalFile
             )
@@ -120,7 +120,7 @@ class SherpaQnnSenseVoiceEngine private constructor(
             val model = OfflineModelConfig(
                 senseVoice = OfflineSenseVoiceModelConfig(
                     model = paths.model?.absolutePath.orEmpty(),
-                    language = requestedLanguage.senseVoiceCode(),
+                    language = requestedLanguage.senseVoiceCode().ifEmpty { "auto" },
                     useInverseTextNormalization = true,
                     qnnConfig = QnnConfig(
                         backendLib = "libQnnHtp.so",
@@ -133,7 +133,7 @@ class SherpaQnnSenseVoiceEngine private constructor(
                 tokens = paths.tokens.absolutePath
             )
             val recognizer = GeneratedQnnCacheRecovery.run(
-                cacheDirectory = paths.contextBinary.parentFile,
+                cacheDirectory = requireNotNull(paths.contextBinary.parentFile),
                 generated = paths.model != null
             ) {
                 OfflineRecognizer(
@@ -161,6 +161,8 @@ object SpeechRecognitionEngineFactory {
                 SherpaQnnMoonshineEngine.create(nativeLibraryDir, cacheRoot, pack)
             ModelPackManifest.ASR_ENGINE_SENSE_VOICE ->
                 SherpaQnnSenseVoiceEngine.create(nativeLibraryDir, cacheRoot, pack, requestedLanguage)
+            ModelPackManifest.ASR_ENGINE_FUNASR_NANO ->
+                SherpaCpuFunAsrNanoEngine.create(pack, requestedLanguage)
             else -> error("Unsupported ASR engine: ${pack.manifest.asr.engine}")
         }
 }

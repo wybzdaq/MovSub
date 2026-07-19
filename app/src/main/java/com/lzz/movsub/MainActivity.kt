@@ -27,6 +27,7 @@ import com.lzz.movsub.model.ModelImportProgress
 import com.lzz.movsub.model.ModelInstallResult
 import com.lzz.movsub.model.ModelPackManager
 import com.lzz.movsub.overlay.FloatingSubtitleService
+import com.lzz.movsub.session.ModelRuntimePreference
 import com.lzz.movsub.session.SourceLanguage
 import java.util.concurrent.Executors
 
@@ -34,6 +35,7 @@ class MainActivity : AppCompatActivity() {
     private val modelPacks by lazy { ModelPackManager(this) }
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private var selectedLanguage = SourceLanguage.AUTO
+    private var selectedRuntime = ModelRuntimePreference.AUTO
     private lateinit var permissionStatus: TextView
     private lateinit var modelStatus: TextView
     private lateinit var modelImportProgress: ProgressBar
@@ -47,7 +49,7 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            FloatingSubtitleService.start(this, result.resultCode, result.data!!, selectedLanguage)
+            FloatingSubtitleService.start(this, result.resultCode, result.data!!, selectedLanguage, selectedRuntime)
             permissionStatus.text = "字幕服务已启动，可以返回播放器"
         } else {
             permissionStatus.text = "系统内音采集授权未完成"
@@ -118,6 +120,23 @@ class MainActivity : AppCompatActivity() {
                 updateStatus()
             }
         }
+        val runtimeGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+            val auto = radio("自动", true)
+            val qnn = radio("高通 QNN", false)
+            val cpu = radio("MTK CPU", false)
+            addView(auto, LinearLayout.LayoutParams(0, dp(52), 1f))
+            addView(qnn, LinearLayout.LayoutParams(0, dp(52), 1f))
+            addView(cpu, LinearLayout.LayoutParams(0, dp(52), 1f))
+            setOnCheckedChangeListener { _, checked ->
+                selectedRuntime = when (checked) {
+                    qnn.id -> ModelRuntimePreference.QUALCOMM_QNN
+                    cpu.id -> ModelRuntimePreference.CPU
+                    else -> ModelRuntimePreference.AUTO
+                }
+                updateStatus()
+            }
+        }
         modelImportButton = button("导入离线模型包 (.zip)", false) {
             if (!modelImporting) {
                 modelPackLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
@@ -126,6 +145,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(card(
             "1. 离线模型与语言",
             languageGroup,
+            label("运行时", 13f, 0xFF6D7078.toInt()),
+            runtimeGroup,
             modelStatus,
             modelImportProgress,
             modelImportButton
@@ -198,11 +219,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateStatus() {
-        val pack = modelPacks.activePack(selectedLanguage)
+        val pack = modelPacks.activePack(selectedLanguage, selectedRuntime)
         if (!modelImporting) {
             modelStatus.text = modelImportResult ?: pack?.let {
-                "${selectedLanguage.label()}模型已就绪 ✓ · ${it.manifest.version}"
-            } ?: "尚未安装${selectedLanguage.label()}完整模型包"
+                "${selectedLanguage.label()} · ${selectedRuntime.label()} 模型已就绪 ✓ · ${it.manifest.version}"
+            } ?: "尚未安装${selectedLanguage.label()} · ${selectedRuntime.label()} 完整模型包"
             modelStatus.setTextColor(
                 when {
                     modelImportSucceeded -> 0xFF168548.toInt()
@@ -242,8 +263,8 @@ class MainActivity : AppCompatActivity() {
             requestPermissions()
             return
         }
-        if (modelPacks.activePack(selectedLanguage) == null) {
-            modelStatus.text = "请先导入${selectedLanguage.label()}模型包"
+        if (modelPacks.activePack(selectedLanguage, selectedRuntime) == null) {
+            modelStatus.text = "请先导入${selectedLanguage.label()} · ${selectedRuntime.label()} 模型包"
             return
         }
         val manager = getSystemService(MediaProjectionManager::class.java)
@@ -277,7 +298,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun radio(value: String, checked: Boolean) = RadioButton(this).apply {
-        id = android.view.View.generateViewId(); text = value; isChecked = checked; textSize = 14f
+        id = android.view.View.generateViewId()
+        text = value
+        isChecked = checked
+        textSize = 13f
+        setTextColor(0xFF343740.toInt())
+        buttonTintList = android.content.res.ColorStateList.valueOf(0xFF5865F2.toInt())
+        gravity = Gravity.CENTER_VERTICAL
+        includeFontPadding = false
+        setSingleLine(false)
+        setPadding(0, 0, 0, 0)
     }
 
     private fun button(value: String, primary: Boolean, click: () -> Unit) = Button(this).apply {
@@ -297,6 +327,13 @@ class MainActivity : AppCompatActivity() {
         SourceLanguage.JAPANESE -> "日语"
         SourceLanguage.ENGLISH -> "英语"
     }
+
+    private fun ModelRuntimePreference.label() = when (this) {
+        ModelRuntimePreference.AUTO -> "自动运行时"
+        ModelRuntimePreference.QUALCOMM_QNN -> "高通 QNN"
+        ModelRuntimePreference.CPU -> "MTK/通用 CPU"
+    }
+
     private fun appVersionName(): String = packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
     private fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
 }

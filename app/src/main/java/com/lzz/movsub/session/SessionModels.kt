@@ -13,6 +13,12 @@ enum class SourceLanguage(val code: String) {
     }
 }
 
+enum class ModelRuntimePreference {
+    AUTO,
+    QUALCOMM_QNN,
+    CPU
+}
+
 enum class AudioSourceKind {
     PLAYBACK,
     MICROPHONE
