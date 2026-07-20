@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=65"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "movsub-gen"
+version = "0.1.0"
+description = "Offline Japanese/English video to bilingual Chinese subtitles"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26",
+    "sherpa-onnx>=1.12.20,<2",
+]
+
+[project.scripts]
+movsub-gen = "movsub_gen.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
