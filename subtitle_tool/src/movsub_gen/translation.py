@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import json
-import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 
 from .models import SubtitleCue
+from .processes import ManagedProcessRunner
+from .progress import CancellationToken, GlobalRuntimeError
 
 
 class TranslationProtocolError(RuntimeError):
@@ -101,6 +102,7 @@ class LlamaCliTranslator:
         batch_size: int = 24,
         context_size: int = 8192,
         gpu_layers: int = 99,
+        process_runner: ManagedProcessRunner | None = None,
     ) -> None:
         if invoke is None and (executable is None or model is None):
             raise ValueError("executable and model are required when invoke is not supplied")
@@ -111,10 +113,14 @@ class LlamaCliTranslator:
         self.batch_size = max(1, batch_size)
         self.context_size = context_size
         self.gpu_layers = gpu_layers
+        self.process_runner = process_runner or ManagedProcessRunner()
 
-    def _invoke(self, prompt: str) -> str:
+    def _invoke(self, prompt: str, token: CancellationToken) -> str:
+        token.raise_if_cancelled()
         if self._custom_invoke is not None:
-            return self._custom_invoke(prompt)
+            output = self._custom_invoke(prompt)
+            token.raise_if_cancelled()
+            return output
         assert self.executable is not None and self.model is not None
         with tempfile.NamedTemporaryFile("w", suffix=".txt", encoding="utf-8", delete=False) as prompt_file:
             prompt_file.write(prompt)
@@ -127,31 +133,64 @@ class LlamaCliTranslator:
             gpu_layers=self.gpu_layers,
         )
         try:
-            completed = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+            result = self.process_runner.run(command, token=token)
         finally:
             prompt_path.unlink(missing_ok=True)
-        if completed.returncode != 0:
-            raise RuntimeError(completed.stderr.strip() or "llama-cli failed")
-        return completed.stdout
+        if result.returncode != 0:
+            detail = result.stderr.strip() or "llama-cli failed"
+            normalized = detail.lower()
+            if any(
+                marker in normalized
+                for marker in ("out of memory", "failed to load model", "cuda error")
+            ):
+                raise GlobalRuntimeError(detail)
+            raise RuntimeError(detail)
+        return result.stdout
 
-    def _translate_batch(self, cues: Sequence[SubtitleCue], language: str) -> list[str]:
-        return parse_numbered_translations(self._invoke(build_translation_prompt(cues, language)), len(cues))
+    def _translate_batch(
+        self,
+        cues: Sequence[SubtitleCue],
+        language: str,
+        token: CancellationToken,
+    ) -> list[str]:
+        output = self._invoke(build_translation_prompt(cues, language), token)
+        return parse_numbered_translations(output, len(cues))
 
-    def _translate_resilient(self, cues: Sequence[SubtitleCue], language: str) -> list[str]:
+    def _translate_resilient(
+        self,
+        cues: Sequence[SubtitleCue],
+        language: str,
+        token: CancellationToken,
+    ) -> list[str]:
         try:
-            return self._translate_batch(cues, language)
+            return self._translate_batch(cues, language, token)
+        except GlobalRuntimeError:
+            raise
         except (RuntimeError, TranslationProtocolError):
             if len(cues) == 1:
                 return ["[翻译失败]"]
             midpoint = len(cues) // 2
-            return self._translate_resilient(cues[:midpoint], language) + self._translate_resilient(
-                cues[midpoint:], language
+            return self._translate_resilient(
+                cues[:midpoint], language, token
+            ) + self._translate_resilient(
+                cues[midpoint:], language, token
             )
 
-    def translate(self, cues: Sequence[SubtitleCue], source_language: str) -> list[SubtitleCue]:
+    def translate(
+        self,
+        cues: Sequence[SubtitleCue],
+        source_language: str,
+        *,
+        on_progress: Callable[[int, int], None] = lambda current, total: None,
+        token: CancellationToken | None = None,
+    ) -> list[SubtitleCue]:
+        token = token or CancellationToken()
         result: list[SubtitleCue] = []
-        for offset in range(0, len(cues), self.batch_size):
+        total = len(cues)
+        for offset in range(0, total, self.batch_size):
+            token.raise_if_cancelled()
             batch = list(cues[offset : offset + self.batch_size])
-            translations = self._translate_resilient(batch, source_language)
+            translations = self._translate_resilient(batch, source_language, token)
             result.extend(replace(cue, translated_text=text) for cue, text in zip(batch, translations))
+            on_progress(len(result), total)
         return result

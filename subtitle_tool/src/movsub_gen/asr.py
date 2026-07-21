@@ -6,10 +6,14 @@ import os
 from array import array
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from .media import MediaTools
 from .models import SubtitleCue
+from .progress import CancellationToken
+
+
+CountCallback = Callable[[int, int], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,16 +126,27 @@ class _SherpaRecognizerBase:
             detected = infer_text_language(text, self.language)
         return text, detected
 
-    def transcribe(self, audio_path: Path, language: str) -> list[SubtitleCue]:
+    def transcribe(
+        self,
+        audio_path: Path,
+        language: str,
+        *,
+        on_progress: CountCallback = lambda current, total: None,
+        token: CancellationToken | None = None,
+    ) -> list[SubtitleCue]:
+        token = token or CancellationToken()
         samples, sample_rate = MediaTools.read_pcm16_wave(audio_path)
         regions = detect_speech_regions(samples, sample_rate=sample_rate)
         cues: list[SubtitleCue] = []
-        for region in regions:
+        total = len(regions)
+        for index, region in enumerate(regions, start=1):
+            token.raise_if_cancelled()
             start_sample = region.start_ms * sample_rate // 1000
             end_sample = region.end_ms * sample_rate // 1000
             text, detected = self.recognize(samples[start_sample:end_sample], sample_rate)
             if text:
                 cues.append(SubtitleCue(region.start_ms, region.end_ms, text, language=detected))
+            on_progress(index, total)
         return cues
 
 

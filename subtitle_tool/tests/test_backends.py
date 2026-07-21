@@ -5,8 +5,10 @@ import wave
 from pathlib import Path
 
 from movsub_gen.asr import AudioRegion, SenseVoiceRecognizer, infer_text_language, plan_regions_from_activity
-from movsub_gen.media import MediaTools
+from movsub_gen.media import MediaTools, parse_ffmpeg_progress
 from movsub_gen.models import SubtitleCue
+from movsub_gen.processes import ProcessResult
+from movsub_gen.progress import CancellationToken, GlobalRuntimeError, OperationCancelled
 from movsub_gen.translation import (
     LlamaCliTranslator,
     TranslationProtocolError,
@@ -19,16 +21,30 @@ from movsub_gen.translation import (
 class MediaToolsTests(unittest.TestCase):
     def test_extract_audio_invokes_ffmpeg_with_required_pcm_format(self):
         calls = []
+        progress = []
 
-        def runner(command, **kwargs):
-            calls.append(command)
-            return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        class ProcessRunner:
+            def run(self, command, **kwargs):
+                calls.append(command)
+                kwargs["on_stdout_line"]("out_time_us=1250000")
+                return ProcessResult(0, "", "")
 
-        tools = MediaTools(ffmpeg="ffmpeg-custom", runner=runner)
-        tools.extract_audio(Path("movie.mkv"), Path("audio.wav"))
+        tools = MediaTools(ffmpeg="ffmpeg-custom", process_runner=ProcessRunner())
+        tools.extract_audio(
+            Path("movie.mkv"),
+            Path("audio.wav"),
+            duration_ms=2000,
+            on_progress=lambda current, total: progress.append((current, total)),
+            token=CancellationToken(),
+        )
         self.assertEqual(calls[0][0], "ffmpeg-custom")
         self.assertIn("pcm_s16le", calls[0])
         self.assertEqual(calls[0][-1], "audio.wav")
+        self.assertEqual(progress, [(1250, 2000), (2000, 2000)])
+
+    def test_ffmpeg_progress_uses_processed_media_milliseconds(self):
+        self.assertEqual(parse_ffmpeg_progress("out_time_us=1250000"), 1250)
+        self.assertIsNone(parse_ffmpeg_progress("progress=continue"))
 
     def test_read_wave_rejects_wrong_sample_rate(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -176,6 +192,81 @@ class TranslationProtocolTests(unittest.TestCase):
         translated = translator.translate(cues, "ja")
         self.assertEqual([cue.translated_text for cue in translated], ["甲", "乙", "丙", "丁"])
         self.assertEqual(len(prompts), 3)
+
+
+class ProgressAwareBackendTests(unittest.TestCase):
+    def test_asr_reports_each_completed_region(self):
+        recognizer = object.__new__(SenseVoiceRecognizer)
+        recognizer.model_id = "fake"
+        recognizer.recognize = lambda samples, sample_rate: ("hello", "en")
+        progress = []
+        with tempfile.TemporaryDirectory() as temp_dir:
+            audio = Path(temp_dir) / "audio.wav"
+            with wave.open(str(audio), "wb") as output:
+                output.setnchannels(1)
+                output.setsampwidth(2)
+                output.setframerate(16000)
+                output.writeframes(
+                    b"\x00\x00" * 16000
+                    + b"\x10\x27\xf0\xd8" * 8000
+                    + b"\x00\x00" * 16000
+                )
+            cues = recognizer.transcribe(
+                audio,
+                "en",
+                on_progress=lambda current, total: progress.append((current, total)),
+                token=CancellationToken(),
+            )
+        self.assertTrue(cues)
+        self.assertEqual(progress[-1][0], progress[-1][1])
+
+    def test_translation_reports_completed_cues(self):
+        translator = LlamaCliTranslator(
+            invoke=lambda prompt: '[{"id":1,"translation":"甲"},{"id":2,"translation":"乙"}]',
+            batch_size=2,
+        )
+        cues = [
+            SubtitleCue(0, 1000, "a", language="en"),
+            SubtitleCue(1000, 2000, "b", language="en"),
+        ]
+        progress = []
+        translator.translate(
+            cues,
+            "en",
+            on_progress=lambda current, total: progress.append((current, total)),
+            token=CancellationToken(),
+        )
+        self.assertEqual(progress, [(2, 2)])
+
+    def test_cancelled_translation_does_not_invoke_model(self):
+        invoked = []
+        translator = LlamaCliTranslator(invoke=lambda prompt: invoked.append(prompt) or "[]")
+        token = CancellationToken()
+        token.cancel()
+        with self.assertRaises(OperationCancelled):
+            translator.translate(
+                [SubtitleCue(0, 1000, "a", language="en")],
+                "en",
+                token=token,
+            )
+        self.assertEqual(invoked, [])
+
+    def test_cuda_out_of_memory_is_not_downgraded_to_translation_failure(self):
+        class ProcessRunner:
+            def run(self, command, **kwargs):
+                return ProcessResult(1, "", "CUDA out of memory")
+
+        translator = LlamaCliTranslator(
+            executable=Path("llama-cli.exe"),
+            model=Path("qwen.gguf"),
+            process_runner=ProcessRunner(),
+        )
+        with self.assertRaises(GlobalRuntimeError):
+            translator.translate(
+                [SubtitleCue(0, 1000, "a", language="en")],
+                "en",
+                token=CancellationToken(),
+            )
 
 
 if __name__ == "__main__":

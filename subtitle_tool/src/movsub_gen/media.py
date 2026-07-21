@@ -8,6 +8,19 @@ from array import array
 from pathlib import Path
 from typing import Callable
 
+from .processes import ManagedProcessRunner
+from .progress import CancellationToken
+
+
+CountCallback = Callable[[int, int], None]
+
+
+def parse_ffmpeg_progress(line: str) -> int | None:
+    key, separator, value = line.partition("=")
+    if separator and key == "out_time_us" and value.isdigit():
+        return int(value) // 1000
+    return None
+
 
 class MediaTools:
     def __init__(
@@ -15,15 +28,26 @@ class MediaTools:
         ffmpeg: str = "ffmpeg",
         ffprobe: str = "ffprobe",
         runner: Callable[..., object] = subprocess.run,
+        process_runner: ManagedProcessRunner | None = None,
     ) -> None:
         self.ffmpeg = ffmpeg
         self.ffprobe = ffprobe
         self.runner = runner
+        self.process_runner = process_runner or ManagedProcessRunner()
 
     def available(self) -> bool:
         return bool(Path(self.ffmpeg).is_file() or shutil.which(self.ffmpeg))
 
-    def extract_audio(self, source: Path, destination: Path) -> None:
+    def extract_audio(
+        self,
+        source: Path,
+        destination: Path,
+        *,
+        duration_ms: int,
+        on_progress: CountCallback = lambda current, total: None,
+        token: CancellationToken | None = None,
+    ) -> None:
+        token = token or CancellationToken()
         destination.parent.mkdir(parents=True, exist_ok=True)
         command = [
             self.ffmpeg,
@@ -31,6 +55,8 @@ class MediaTools:
             "-hide_banner",
             "-loglevel",
             "error",
+            "-progress",
+            "pipe:1",
             "-y",
             "-i",
             str(source),
@@ -43,10 +69,16 @@ class MediaTools:
             "pcm_s16le",
             str(destination),
         ]
-        result = self.runner(command, capture_output=True, text=True, check=False)
-        if getattr(result, "returncode", 1) != 0:
-            error = getattr(result, "stderr", "") or "ffmpeg audio extraction failed"
-            raise RuntimeError(error.strip())
+
+        def receive(line: str) -> None:
+            processed = parse_ffmpeg_progress(line)
+            if processed is not None:
+                on_progress(min(processed, duration_ms), duration_ms)
+
+        result = self.process_runner.run(command, token=token, on_stdout_line=receive)
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip() or "ffmpeg audio extraction failed")
+        on_progress(duration_ms, duration_ms)
 
     def probe(self, source: Path) -> dict[str, object]:
         command = [
