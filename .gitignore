@@ -16,6 +16,7 @@ local.properties
 /.codegraph/
 /.cursor/
 /.kotlin/
+/.worktrees/
 /RTranslator/
 /autosub/
 /models-local/
