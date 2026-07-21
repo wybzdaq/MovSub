@@ -8,7 +8,10 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from movsub_gen.gui.task_model import TaskTableModel
+from movsub_gen.gui.settings_dialog import SettingsDialog
 from movsub_gen.queue import VideoJob
+from movsub_gen.runtime import RuntimeCheck, RuntimeReport
+from movsub_gen.settings import AppSettings
 
 
 class TaskTableModelTests(unittest.TestCase):
@@ -32,6 +35,35 @@ class TaskTableModelTests(unittest.TestCase):
         self.assertEqual(model.data(model.index(0, 2), Qt.DisplayRole), "翻译")
         self.assertEqual(model.data(model.index(0, 3), Qt.DisplayRole), "48/320 · 15%")
         self.assertEqual(model.data(model.index(0, 4), Qt.DisplayRole), "00:01:24")
+
+
+class FakeRuntimeFactory:
+    def check(self, settings):
+        return RuntimeReport(
+            (RuntimeCheck("nvidia", True, "RTX 4060 Ti, 12000 MiB free"),)
+        )
+
+
+class SettingsDialogTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_edits_models_gpu_layers_and_export_defaults(self):
+        original = AppSettings()
+        dialog = SettingsDialog(original, FakeRuntimeFactory())
+        dialog.llm_model_edit.setText("D:/Models/qwen.gguf")
+        dialog.asr_model_edit.setText("D:/Models/sensevoice")
+        dialog.gpu_layers_spin.setValue(88)
+        dialog.export_srt_check.setChecked(True)
+
+        updated = dialog.settings()
+
+        self.assertEqual(updated.llm_model, Path("D:/Models/qwen.gguf"))
+        self.assertEqual(updated.asr_model, Path("D:/Models/sensevoice"))
+        self.assertEqual(updated.gpu_layers, 88)
+        self.assertTrue(updated.export_srt)
+        self.assertIn("RTX 4060 Ti", dialog.runtime_status.text())
 
 
 if __name__ == "__main__":
