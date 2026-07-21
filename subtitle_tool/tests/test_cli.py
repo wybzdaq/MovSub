@@ -5,7 +5,15 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from movsub_gen.cli import build_parser, discover_videos, doctor_report, find_llama_cli, main, probe_llama_runtime
+from movsub_gen.cli import (
+    build_parser,
+    discover_videos,
+    doctor_report,
+    find_llama_cli,
+    generation_config_from_args,
+    main,
+    probe_llama_runtime,
+)
 
 
 class CliTests(unittest.TestCase):
@@ -92,6 +100,35 @@ class CliTests(unittest.TestCase):
         args = build_parser().parse_args(["generate", "movie.mp4"])
         self.assertEqual(args.asr_engine, "sensevoice")
         self.assertEqual(args.batch_size, 24)
+
+    def test_embed_without_sidecars_builds_desktop_style_config(self):
+        args = build_parser().parse_args(
+            [
+                "generate",
+                "movie.mp4",
+                "--embed",
+                "--no-sidecars",
+                "--output-dir",
+                "D:/Output",
+                "--collision",
+                "auto-number",
+            ]
+        )
+        config = generation_config_from_args(args)
+        self.assertTrue(config.embedded)
+        self.assertFalse(config.export_srt)
+        self.assertFalse(config.export_ass)
+        self.assertFalse(config.export_report)
+        self.assertEqual(config.output_directory, Path("D:/Output"))
+        self.assertEqual(config.collision_policy, "auto-number")
+
+    def test_existing_cli_defaults_still_export_three_sidecars(self):
+        args = build_parser().parse_args(["generate", "movie.mp4"])
+        config = generation_config_from_args(args)
+        self.assertFalse(config.embedded)
+        self.assertTrue(config.export_srt)
+        self.assertTrue(config.export_ass)
+        self.assertTrue(config.export_report)
 
     def test_json_doctor_returns_nonzero_when_dependencies_are_missing(self):
         with tempfile.TemporaryDirectory() as temp_dir:

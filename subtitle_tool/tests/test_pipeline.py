@@ -6,7 +6,7 @@ from pathlib import Path
 
 from movsub_gen.asr import FunAsrNanoRecognizer, detect_speech_regions
 from movsub_gen.models import SubtitleCue
-from movsub_gen.pipeline import GenerationConfig, GenerationPipeline
+from movsub_gen.pipeline import GenerationConfig, GenerationPipeline, ensure_output_space
 
 
 class EnergyVadTests(unittest.TestCase):
@@ -66,24 +66,44 @@ class FunAsrTests(unittest.TestCase):
 
 
 class FakeMedia:
-    def extract_audio(self, source, destination):
+    def probe(self, source):
+        return {"duration_seconds": 1.0, "audio_streams": [{"codec_name": "aac"}]}
+
+    def extract_audio(self, source, destination, **kwargs):
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(b"wave")
+        kwargs["on_progress"](1000, 1000)
 
 
 class FakeAsr:
     model_id = "fake-asr-v1"
 
-    def transcribe(self, audio_path, language):
+    def transcribe(self, audio_path, language, **kwargs):
+        kwargs["on_progress"](1, 1)
         return [SubtitleCue(0, 1000, "Hello", language="en")]
 
 
 class FakeTranslator:
     model_id = "fake-qwen-v1"
 
-    def translate(self, cues, source_language):
+    def translate(self, cues, source_language, **kwargs):
+        kwargs["on_progress"](len(cues), len(cues))
         cue = cues[0]
         return [SubtitleCue(cue.start_ms, cue.end_ms, cue.source_text, "你好", "en")]
+
+
+class FakeMuxer:
+    def __init__(self):
+        self.calls = []
+
+    def mux(self, source, ass_path, destination, language, **kwargs):
+        self.calls.append((source, ass_path, destination, language))
+        kwargs["on_progress"](1000, 1000)
+        destination.write_bytes(b"mkv")
+        return destination
+
+    def is_valid_embedded_output(self, path, token=None):
+        return path.is_file()
 
 
 class PipelineTests(unittest.TestCase):
@@ -116,9 +136,9 @@ class PipelineTests(unittest.TestCase):
             class CountingAsr(FakeAsr):
                 calls = 0
 
-                def transcribe(self, audio_path, language):
+                def transcribe(self, audio_path, language, **kwargs):
                     self.calls += 1
-                    return super().transcribe(audio_path, language)
+                    return super().transcribe(audio_path, language, **kwargs)
 
             asr = CountingAsr()
             pipeline = GenerationPipeline(FakeMedia(), asr, FakeTranslator())
@@ -129,6 +149,82 @@ class PipelineTests(unittest.TestCase):
                     path.unlink()
             pipeline.generate(video, config)
             self.assertEqual(asr.calls, 1)
+
+
+class EmbeddedPipelineTests(unittest.TestCase):
+    def test_embedded_mode_leaves_only_mkv_beside_source(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            video = root / "movie.mp4"
+            video.write_bytes(b"video")
+            muxer = FakeMuxer()
+            pipeline = GenerationPipeline(FakeMedia(), FakeAsr(), FakeTranslator(), muxer=muxer)
+            result = pipeline.generate(
+                video,
+                GenerationConfig(
+                    language="auto",
+                    cache_root=root / "cache",
+                    embedded=True,
+                    export_srt=False,
+                    export_ass=False,
+                    export_report=False,
+                ),
+            )
+            self.assertEqual(result.output_video, root / "movie_中字.mkv")
+            self.assertTrue(result.output_video.is_file())
+            self.assertFalse(video.with_suffix(".srt").exists())
+            self.assertFalse(video.with_suffix(".ass").exists())
+            self.assertFalse(video.with_suffix(".movsub.json").exists())
+            self.assertTrue(result.cached_ass.is_file())
+            self.assertEqual(muxer.calls[0][3], "en")
+
+    def test_emits_real_pipeline_stages_and_preserves_cached_asr(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            video = root / "movie.mp4"
+            video.write_bytes(b"video")
+            events = []
+
+            class CountingAsr(FakeAsr):
+                calls = 0
+
+                def transcribe(self, audio_path, language, **kwargs):
+                    self.calls += 1
+                    return super().transcribe(audio_path, language, **kwargs)
+
+            asr = CountingAsr()
+            pipeline = GenerationPipeline(FakeMedia(), asr, FakeTranslator(), muxer=FakeMuxer())
+            config = GenerationConfig(
+                cache_root=root / "cache",
+                embedded=True,
+                collision_policy="overwrite",
+                export_srt=False,
+                export_ass=False,
+                export_report=False,
+            )
+            pipeline.generate(video, config, on_progress=events.append)
+            pipeline.generate(video, config, on_progress=events.append)
+            self.assertEqual(asr.calls, 1)
+            stages = [event.stage for event in events]
+            self.assertIn("audio", stages)
+            self.assertIn("asr", stages)
+            self.assertIn("translation", stages)
+            self.assertIn("muxing", stages)
+            self.assertIn("verifying", stages)
+            self.assertEqual(events[-1].stage, "completed")
+
+    def test_rejects_output_directory_without_source_size_plus_one_gibibyte(self):
+        usage = type("Usage", (), {"free": 1024})()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "movie.mp4"
+            source.write_bytes(b"video")
+            with self.assertRaisesRegex(OSError, "free disk space"):
+                ensure_output_space(
+                    source,
+                    root / "movie_中字.mkv",
+                    disk_usage=lambda path: usage,
+                )
 
 
 if __name__ == "__main__":

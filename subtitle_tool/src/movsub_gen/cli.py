@@ -136,8 +136,31 @@ def build_parser() -> argparse.ArgumentParser:
     generate.add_argument("--batch-size", type=int, default=24)
     generate.add_argument("--gpu-layers", type=int, default=99, help="layers offloaded to GPU; use 0 for CPU")
     generate.add_argument("--asr-provider", choices=["cpu", "cuda"], default="cpu")
+    generate.add_argument("--embed", action="store_true", help="mux bilingual ASS into a new MKV")
+    generate.add_argument("--output-dir", type=Path)
+    generate.add_argument(
+        "--collision",
+        choices=["skip", "overwrite", "auto-number"],
+        default="skip",
+    )
+    generate.add_argument("--no-sidecars", action="store_true")
     _add_runtime_arguments(generate)
     return parser
+
+
+def generation_config_from_args(args: argparse.Namespace) -> GenerationConfig:
+    export_sidecars = not args.no_sidecars
+    return GenerationConfig(
+        language=args.language,
+        force=args.force,
+        cache_root=args.cache_dir,
+        embedded=args.embed,
+        output_directory=args.output_dir,
+        collision_policy=args.collision,
+        export_srt=export_sidecars,
+        export_ass=export_sidecars,
+        export_report=export_sidecars,
+    )
 
 
 def _emit(payload: object, as_json: bool) -> None:
@@ -194,15 +217,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         for video in videos:
             result = pipeline.generate(
                 video,
-                GenerationConfig(language=args.language, force=args.force, cache_root=args.cache_dir),
+                generation_config_from_args(args),
             )
             results.append(
                 {
                     "source": str(result.source),
                     "status": result.status,
-                    "srt": str(result.srt),
-                    "ass": str(result.ass),
-                    "report": str(result.report),
+                    "srt": str(result.srt) if result.srt else None,
+                    "ass": str(result.ass) if result.ass else None,
+                    "report": str(result.report) if result.report else None,
+                    "output_video": str(result.output_video) if result.output_video else None,
                     "cue_count": result.cue_count,
                 }
             )
