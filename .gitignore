@@ -22,3 +22,5 @@ local.properties
 /models-local/
 /sherpa-onnx-qnn-moonshine-base-ja-5s-android-aarch64/
 /sherpa-onnx-qnn-moonshine-base-ja-5s-android-aarch64.tar.bz2
+/gradle/wrapper/gradle-9.4.1-all.zip
+/app/src/main/assets/ggml-base.bin
