@@ -121,6 +121,39 @@ class DesktopDiagnosticTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertFalse(payload["ok"])
 
+    def test_diagnose_file_contains_all_stable_runtime_keys(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            report_path = Path(temp_dir) / "report.json"
+            code = desktop_main(
+                [
+                    "--diagnose",
+                    "--diagnose-file",
+                    str(report_path),
+                    "--portable-root",
+                    temp_dir,
+                ],
+                runtime_factory_type=lambda root: RuntimeFactory(
+                    root=root,
+                    command_runner=lambda command: (1, "missing"),
+                ),
+            )
+
+            payload = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertEqual(code, 2)
+            self.assertEqual(
+                {check["key"] for check in payload["checks"]},
+                {
+                    "ffmpeg",
+                    "ffprobe",
+                    "llama",
+                    "llm_model",
+                    "asr_model",
+                    "nvidia",
+                    "data_directory",
+                    "disk_space",
+                },
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

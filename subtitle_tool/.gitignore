@@ -4,4 +4,9 @@ __pycache__/
 *.egg-info/
 .movsub-cache/
 .test-output/
+data/
+.build-runtime/
+.pyinstaller-build/
+.pyinstaller-dist/
+release/
 

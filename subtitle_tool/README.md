@@ -97,3 +97,28 @@ CPU 回退使用 `--gpu-layers 0`，并把 `--llama-cli` 指向 CPU 构建。默
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 .\.venv\Scripts\python.exe -m compileall -q src
 ```
+
+## 免安装桌面版
+
+解压 `MovSub-portable-win-x64.zip`，双击 `MovSub.exe`。不需要安装 Python。
+
+首次启动进入“设置”，选择已有模型：
+
+- Qwen GGUF：`D:\Code\Aitools\Qwen3-8B-Q4_K_M.gguf`
+- SenseVoice：`D:\Code\AndroidWork\Movsubhelper\models-local\sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17`
+
+把视频或文件夹拖入窗口，也可以使用“添加视频”和“添加文件夹”。应用按队列逐个处理，显示提取音频、语音识别、翻译、封装字幕和验证输出的真实进度。
+
+默认输出 `<原文件名>_中字.mkv`。新文件保留原视频、音频和已有轨道，并增加可开关、默认启用的中日或中英双语字幕。原视频不会修改。独立 SRT/ASS 默认不导出，可在设置中启用。
+
+同名输出可选择跳过、覆盖或自动编号。取消任务会保留已经完成的缓存；再次开始可继续使用有效缓存。
+
+## 构建桌面便携包
+
+```powershell
+.\packaging\build-portable.ps1 `
+  -FfmpegDirectory "D:\Evem\ffmpeg\ffmpeg-7.0.2-essentials_build\bin" `
+  -LlamaDirectory "D:\Code\Ai\github\llama.cpp\build-prebuilt-cuda"
+```
+
+输出：`release\MovSub-portable-win-x64.zip`。
