@@ -116,6 +116,14 @@ class ManagedProcessRunner:
                 "\n".join(output["stdout"]),
                 "\n".join(output["stderr"]),
             )
+        except BaseException:
+            self.cancel_active()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+            raise
         finally:
             with self._lock:
                 if self._active is process:

@@ -3,9 +3,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from PySide6.QtCore import Signal, Qt
+from PySide6.QtCore import QTimer, Signal, Qt
 from PySide6.QtWidgets import (
     QFileDialog,
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -22,6 +23,7 @@ from ..queue import QueueProgress, VideoQueue
 from ..runtime import RuntimeFactory
 from ..settings import SettingsStore
 from .settings_dialog import SettingsDialog
+from .runtime_worker import RuntimeCheckWorker
 from .task_model import STAGE_LABELS, TaskTableModel, format_elapsed
 from .worker import QueueWorker
 
@@ -71,6 +73,10 @@ class MainWindow(QMainWindow):
         self.table_model = TaskTableModel(self.video_queue.jobs, self)
         self.worker: QueueWorker | None = None
         self._runtime_ok = False
+        self._close_when_done = False
+        self._close_when_runtime_done = False
+        self._runtime_worker: RuntimeCheckWorker | None = None
+        self._runtime_refresh_pending = False
 
         central = QWidget(self)
         self.setCentralWidget(central)
@@ -130,13 +136,47 @@ class MainWindow(QMainWindow):
         self._update_controls()
 
     def _refresh_environment(self) -> None:
-        report = self.runtime_factory.check(self.settings)
+        if self._runtime_worker is not None and self._runtime_worker.isRunning():
+            self._runtime_refresh_pending = True
+            return
+        self._runtime_ok = False
+        self.environment_label.setText("正在检查运行环境…")
+        worker = RuntimeCheckWorker(
+            self.runtime_factory,
+            self.settings,
+            QApplication.instance(),
+        )
+        self._runtime_worker = worker
+        worker.report_ready.connect(self._apply_runtime_report)
+        worker.check_failed.connect(self._runtime_check_failed)
+        worker.finished.connect(lambda: self._runtime_check_finished(worker))
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _apply_runtime_report(self, report) -> None:
         self._runtime_ok = report.ok
         summary = " | ".join(
             f"{'✓' if item.ok else '✗'} {item.key}" for item in report.checks
         )
         self.environment_label.setText(summary)
         self.environment_label.setToolTip("\n".join(item.detail for item in report.checks))
+        self._update_controls()
+
+    def _runtime_check_failed(self, message: str) -> None:
+        self._runtime_ok = False
+        self.environment_label.setText(f"✗ runtime: {message}")
+        self._update_controls()
+
+    def _runtime_check_finished(self, worker: RuntimeCheckWorker) -> None:
+        if self._runtime_worker is worker:
+            self._runtime_worker = None
+        if self._runtime_refresh_pending:
+            self._runtime_refresh_pending = False
+            self._refresh_environment()
+            return
+        if self._close_when_runtime_done:
+            self._close_when_runtime_done = False
+            QTimer.singleShot(0, self.close)
 
     def _update_controls(self) -> None:
         running = self.worker is not None and self.worker.isRunning()
@@ -240,6 +280,9 @@ class MainWindow(QMainWindow):
         self._update_controls()
         if completed_worker is not None:
             completed_worker.deleteLater()
+        if self._close_when_done:
+            self._close_when_done = False
+            QTimer.singleShot(0, self.close)
 
     def _cancel(self) -> None:
         if self.worker is not None and self.cancel_button.isEnabled():
@@ -256,6 +299,14 @@ class MainWindow(QMainWindow):
             os.startfile(str(directory))
 
     def closeEvent(self, event) -> None:
+        if (
+            self.worker is None
+            and self._runtime_worker is not None
+            and self._runtime_worker.isRunning()
+        ):
+            self._close_when_runtime_done = True
+            event.ignore()
+            return
         if self.worker is None or not self.worker.isRunning():
             event.accept()
             return
@@ -268,7 +319,11 @@ class MainWindow(QMainWindow):
         )
         if answer == QMessageBox.StandardButton.Yes:
             self.worker.cancel()
-            self.worker.wait(5000)
-            event.accept()
+            self._close_when_done = True
+            if self.worker.wait(5000):
+                self._close_when_done = False
+                event.accept()
+            else:
+                event.ignore()
         else:
             event.ignore()

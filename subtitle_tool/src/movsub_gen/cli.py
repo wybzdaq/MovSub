@@ -13,7 +13,9 @@ from typing import Callable, Sequence
 from . import __version__
 from .asr import FunAsrNanoRecognizer, SenseVoiceRecognizer
 from .media import MediaTools
+from .mux import MkvMuxer
 from .pipeline import GenerationConfig, GenerationPipeline
+from .processes import ManagedProcessRunner
 from .translation import LlamaCliTranslator
 
 
@@ -186,7 +188,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             _emit(report, args.json)
             return 0 if report["ok"] else 2
 
-        media = MediaTools(ffmpeg=args.ffmpeg, ffprobe=args.ffprobe)
+        process_runner = ManagedProcessRunner()
+        media = MediaTools(
+            ffmpeg=args.ffmpeg,
+            ffprobe=args.ffprobe,
+            process_runner=process_runner,
+        )
         if args.command == "inspect":
             _emit(media.probe(args.source), args.json)
             return 0
@@ -211,8 +218,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             model=args.model,
             batch_size=args.batch_size,
             gpu_layers=args.gpu_layers,
+            process_runner=process_runner,
         )
-        pipeline = GenerationPipeline(media, asr, translator)
+        muxer = (
+            MkvMuxer(args.ffmpeg, args.ffprobe, process_runner)
+            if args.embed
+            else None
+        )
+        pipeline = GenerationPipeline(media, asr, translator, muxer=muxer)
         results = []
         for video in videos:
             result = pipeline.generate(

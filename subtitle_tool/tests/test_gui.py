@@ -2,14 +2,16 @@ import os
 import io
 import json
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QMimeData, Qt, QUrl
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QMimeData, QThread, Qt, QUrl
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from movsub_gen.desktop import main as desktop_main
 from movsub_gen.gui.main_window import DropArea, MainWindow
@@ -50,6 +52,23 @@ class FakeRuntimeFactory:
         )
 
 
+class ThreadRecordingRuntimeFactory(FakeRuntimeFactory):
+    def __init__(self):
+        self.check_thread = None
+
+    def check(self, settings):
+        self.check_thread = QThread.currentThread()
+        return super().check(settings)
+
+
+def wait_for(predicate, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while not predicate() and time.monotonic() < deadline:
+        QApplication.processEvents()
+        time.sleep(0.01)
+    return predicate()
+
+
 class SettingsDialogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -57,7 +76,9 @@ class SettingsDialogTests(unittest.TestCase):
 
     def test_edits_models_gpu_layers_and_export_defaults(self):
         original = AppSettings()
-        dialog = SettingsDialog(original, FakeRuntimeFactory())
+        factory = ThreadRecordingRuntimeFactory()
+        dialog = SettingsDialog(original, factory)
+        self.assertTrue(wait_for(lambda: "RTX 4060 Ti" in dialog.runtime_status.text()))
         dialog.llm_model_edit.setText("D:/Models/qwen.gguf")
         dialog.asr_model_edit.setText("D:/Models/sensevoice")
         dialog.gpu_layers_spin.setValue(88)
@@ -70,6 +91,7 @@ class SettingsDialogTests(unittest.TestCase):
         self.assertEqual(updated.gpu_layers, 88)
         self.assertTrue(updated.export_srt)
         self.assertIn("RTX 4060 Ti", dialog.runtime_status.text())
+        self.assertIsNot(factory.check_thread, QApplication.instance().thread())
 
 
 class DropAreaTests(unittest.TestCase):
@@ -95,13 +117,41 @@ class MainWindowTests(unittest.TestCase):
 
     def test_start_disabled_when_queue_empty(self):
         with tempfile.TemporaryDirectory() as temp_dir:
+            factory = ThreadRecordingRuntimeFactory()
+            window = MainWindow(
+                settings_store=SettingsStore(Path(temp_dir)),
+                runtime_factory=factory,
+            )
+            self.assertTrue(wait_for(lambda: factory.check_thread is not None))
+
+            self.assertFalse(window.start_button.isEnabled())
+            self.assertEqual(window.table_model.rowCount(), 0)
+            self.assertIsNot(factory.check_thread, QApplication.instance().thread())
+
+    def test_close_stays_open_when_worker_has_not_stopped(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
             window = MainWindow(
                 settings_store=SettingsStore(Path(temp_dir)),
                 runtime_factory=FakeRuntimeFactory(),
             )
+            worker = MagicMock()
+            worker.isRunning.return_value = True
+            worker.wait.return_value = False
+            window.worker = worker
+            event = MagicMock()
 
-            self.assertFalse(window.start_button.isEnabled())
-            self.assertEqual(window.table_model.rowCount(), 0)
+            with patch.object(
+                QMessageBox,
+                "question",
+                return_value=QMessageBox.StandardButton.Yes,
+            ):
+                window.closeEvent(event)
+
+            worker.cancel.assert_called_once_with()
+            worker.wait.assert_called_once_with(5000)
+            event.ignore.assert_called_once_with()
+            event.accept.assert_not_called()
+            self.assertTrue(window._close_when_done)
 
 
 class DesktopDiagnosticTests(unittest.TestCase):

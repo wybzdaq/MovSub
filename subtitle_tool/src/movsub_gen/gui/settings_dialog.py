@@ -4,6 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from ..runtime import RuntimeFactory
 from ..settings import AppSettings
+from .runtime_worker import RuntimeCheckWorker
 
 
 class SettingsDialog(QDialog):
@@ -33,6 +35,8 @@ class SettingsDialog(QDialog):
         self.setWindowTitle("MovSub 设置")
         self.current = current
         self.runtime_factory = runtime_factory
+        self._runtime_worker: RuntimeCheckWorker | None = None
+        self._runtime_refresh_pending = False
 
         self.llm_model_edit = QLineEdit(str(current.llm_model))
         self.asr_model_edit = QLineEdit(str(current.asr_model))
@@ -149,9 +153,34 @@ class SettingsDialog(QDialog):
         )
 
     def refresh_runtime_status(self) -> None:
-        report = self.runtime_factory.check(self.settings())
+        if self._runtime_worker is not None and self._runtime_worker.isRunning():
+            self._runtime_refresh_pending = True
+            return
+        self.runtime_status.setText("正在检查运行环境…")
+        worker = RuntimeCheckWorker(
+            self.runtime_factory,
+            self.settings(),
+            QApplication.instance(),
+        )
+        self._runtime_worker = worker
+        worker.report_ready.connect(self._apply_runtime_report)
+        worker.check_failed.connect(
+            lambda message: self.runtime_status.setText(f"✗ runtime: {message}")
+        )
+        worker.finished.connect(lambda: self._runtime_check_finished(worker))
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _apply_runtime_report(self, report) -> None:
         details = [
             f"{'✓' if check.ok else '✗'} {check.key}: {check.detail}"
             for check in report.checks
         ]
         self.runtime_status.setText("\n".join(details))
+
+    def _runtime_check_finished(self, worker: RuntimeCheckWorker) -> None:
+        if self._runtime_worker is worker:
+            self._runtime_worker = None
+        if self._runtime_refresh_pending:
+            self._runtime_refresh_pending = False
+            self.refresh_runtime_status()

@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 from movsub_gen.cli import (
     build_parser,
@@ -129,6 +131,36 @@ class CliTests(unittest.TestCase):
         self.assertTrue(config.export_srt)
         self.assertTrue(config.export_ass)
         self.assertTrue(config.export_report)
+
+    def test_embed_main_wires_shared_runner_and_mkv_muxer(self):
+        pipeline = MagicMock()
+        pipeline.generate.return_value = SimpleNamespace(
+            source=Path("movie.mp4"),
+            status="generated",
+            srt=None,
+            ass=None,
+            report=None,
+            output_video=Path("movie_中字.mkv"),
+            cue_count=1,
+        )
+        with (
+            patch("movsub_gen.cli.doctor_report", return_value={"ok": True}),
+            patch("movsub_gen.cli.discover_videos", return_value=[Path("movie.mp4")]),
+            patch("movsub_gen.cli.ManagedProcessRunner") as runner_type,
+            patch("movsub_gen.cli.MediaTools") as media_type,
+            patch("movsub_gen.cli.SenseVoiceRecognizer"),
+            patch("movsub_gen.cli.LlamaCliTranslator") as translator_type,
+            patch("movsub_gen.cli.MkvMuxer") as muxer_type,
+            patch("movsub_gen.cli.GenerationPipeline", return_value=pipeline) as pipeline_type,
+        ):
+            code = main(["generate", "movie.mp4", "--embed", "--no-sidecars"])
+
+        self.assertEqual(code, 0)
+        runner = runner_type.return_value
+        self.assertIs(media_type.call_args.kwargs["process_runner"], runner)
+        self.assertIs(translator_type.call_args.kwargs["process_runner"], runner)
+        self.assertIs(muxer_type.call_args.args[2], runner)
+        self.assertIs(pipeline_type.call_args.kwargs["muxer"], muxer_type.return_value)
 
     def test_json_doctor_returns_nonzero_when_dependencies_are_missing(self):
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -1,7 +1,9 @@
 import sys
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 
 from movsub_gen.processes import ManagedProcessRunner
 from movsub_gen.progress import CancellationToken, OperationCancelled
@@ -49,6 +51,24 @@ class ManagedProcessRunnerTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertEqual(len(errors), 1)
         self.assertIsInstance(errors[0], OperationCancelled)
+
+    def test_callback_failure_terminates_owned_process(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            marker = Path(temp_dir) / "child-survived"
+            command = (
+                "import pathlib,time; print('ready', flush=True); "
+                "time.sleep(0.5); pathlib.Path(sys.argv[1]).write_text('alive')"
+            )
+            with self.assertRaisesRegex(RuntimeError, "callback failed"):
+                ManagedProcessRunner().run(
+                    [sys.executable, "-c", "import sys; " + command, str(marker)],
+                    token=CancellationToken(),
+                    on_stdout_line=lambda line: (_ for _ in ()).throw(
+                        RuntimeError("callback failed")
+                    ),
+                )
+            time.sleep(0.8)
+            self.assertFalse(marker.exists())
 
 
 if __name__ == "__main__":
