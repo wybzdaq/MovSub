@@ -1,17 +1,23 @@
 import os
+import io
+import json
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QMimeData, Qt, QUrl
 from PySide6.QtWidgets import QApplication
 
+from movsub_gen.desktop import main as desktop_main
+from movsub_gen.gui.main_window import DropArea, MainWindow
 from movsub_gen.gui.task_model import TaskTableModel
 from movsub_gen.gui.settings_dialog import SettingsDialog
 from movsub_gen.queue import VideoJob
-from movsub_gen.runtime import RuntimeCheck, RuntimeReport
-from movsub_gen.settings import AppSettings
+from movsub_gen.runtime import RuntimeCheck, RuntimeFactory, RuntimeReport
+from movsub_gen.settings import AppSettings, SettingsStore
 
 
 class TaskTableModelTests(unittest.TestCase):
@@ -64,6 +70,56 @@ class SettingsDialogTests(unittest.TestCase):
         self.assertEqual(updated.gpu_layers, 88)
         self.assertTrue(updated.export_srt)
         self.assertIn("RTX 4060 Ti", dialog.runtime_status.text())
+
+
+class DropAreaTests(unittest.TestCase):
+    def test_extracts_local_files_and_directories_from_mime(self):
+        mime = QMimeData()
+        mime.setUrls(
+            [
+                QUrl.fromLocalFile("D:/Videos/movie.mp4"),
+                QUrl("https://example.com/no"),
+            ]
+        )
+
+        self.assertEqual(
+            DropArea.paths_from_mime(mime),
+            [Path("D:/Videos/movie.mp4")],
+        )
+
+
+class MainWindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_start_disabled_when_queue_empty(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            window = MainWindow(
+                settings_store=SettingsStore(Path(temp_dir)),
+                runtime_factory=FakeRuntimeFactory(),
+            )
+
+            self.assertFalse(window.start_button.isEnabled())
+            self.assertEqual(window.table_model.rowCount(), 0)
+
+
+class DesktopDiagnosticTests(unittest.TestCase):
+    def test_diagnose_emits_json_and_exit_two_when_runtime_is_invalid(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = desktop_main(
+                    ["--diagnose", "--portable-root", temp_dir],
+                    runtime_factory_type=lambda root: RuntimeFactory(
+                        root=root,
+                        command_runner=lambda command: (1, "missing"),
+                    ),
+                )
+
+            payload = json.loads(output.getvalue())
+            self.assertEqual(code, 2)
+            self.assertFalse(payload["ok"])
 
 
 if __name__ == "__main__":
