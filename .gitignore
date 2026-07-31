@@ -1,0 +1,36 @@
+# IDE and local build state
+.idea/
+.gradle/
+.kotlin/
+.codegraph/
+.worktrees/
+local.properties
+
+# Build and generated output
+**/build/
+**/.cxx/
+*.apk
+*.aab
+*.dm
+*.bin
+*.so
+*.onnx
+*.zip
+*.tar
+*.tar.bz2
+*.pyc
+__pycache__/
+*.egg-info/
+
+# Local model assets and test output
+models-local/
+app/src/*/assets/models/
+subtitle_tool/.test-output/
+
+# Local/native nested repositories
+app/src/main/cpp/whisper.cpp/
+RTranslator/
+autosub/.git/
+
+# Keep the Gradle wrapper executable jar
+!gradle/wrapper/gradle-wrapper.jar

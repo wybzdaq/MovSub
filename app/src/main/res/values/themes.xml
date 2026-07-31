@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.Movsubhelper" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:windowNoTitle">true</item>
+        <item name="windowActionBar">false</item>
+        <item name="android:statusBarColor">#E8734A</item>
+        <item name="android:navigationBarColor">#FFF8F4</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
